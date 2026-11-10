@@ -27,7 +27,7 @@ import { BlurView } from 'expo-blur';
 import { MaterialIcons } from '@expo/vector-icons';
 import ReorderableList, { reorderItems, useIsActive, useReorderableDrag } from 'react-native-reorderable-list';
 import { useSharedValue, withTiming } from 'react-native-reanimated';
-import { Timer, Task, TaskStage, Category, QuickMessage, Goal, StageStatus, Idea, JournalEntry, LEAVE_DAYS_KEY } from '../../../constants/data';
+import { Timer, Task, TaskStage, Category, QuickMessage, Goal, StageStatus, Idea, JournalEntry, Habit, HabitLog, DayReview, DayPlan, LEAVE_DAYS_KEY } from '../../../constants/data';
 import TaskActionModal from '../../../components/TaskActionModal';
 import LiveFocusView from './LiveFocusView';
 import StageActionPopup from './StageActionPopup';
@@ -2334,6 +2334,19 @@ interface TaskListProps {
     onDeleteIdea?: (id: number) => void;
     /** Day journal (notes + expenses) shown by the pull-up journal in Live Focus. */
     journal?: JournalEntry[];
+    /** Habits: floating habit button + ticks pinned on the planner's time rail. */
+    habits?: Habit[];
+    habitLogs?: HabitLog[];
+    dayReviews?: DayReview[];
+    dayPlans?: DayPlan[];
+    onSaveDayPlan?: (plan: DayPlan) => void;
+    onSaveDayReview?: (review: DayReview) => void;
+    onAddHabit?: (name: string, icon: string, color: string) => void;
+    onUpdateHabit?: (habit: Habit) => void;
+    onDeleteHabit?: (id: number) => void;
+    onTickHabit?: (habitId: number, day: string, timeMinutes: number) => void;
+    onUndoHabitTick?: (logId: number) => void;
+    onMoveHabitTick?: (logId: number, timeMinutes: number) => void;
     onAddJournal?: (entry: Omit<JournalEntry, 'id' | 'createdAt'>) => void;
     onUpdateJournal?: (entry: JournalEntry) => void;
     onDeleteJournal?: (id: number) => void;
@@ -2363,6 +2376,18 @@ export default function TaskList({
     onAddIdea,
     onDeleteIdea,
     journal,
+    habits,
+    habitLogs,
+    dayReviews,
+    dayPlans,
+    onSaveDayPlan,
+    onSaveDayReview,
+    onAddHabit,
+    onUpdateHabit,
+    onDeleteHabit,
+    onTickHabit,
+    onUndoHabitTick,
+    onMoveHabitTick,
     onAddJournal,
     onUpdateJournal,
     onDeleteJournal,
@@ -3480,6 +3505,18 @@ export default function TaskList({
                     onAddIdea={onAddIdea}
                     onDeleteIdea={onDeleteIdea}
                     journal={journal}
+                    habits={habits}
+                    habitLogs={habitLogs}
+                    dayReviews={dayReviews}
+                    dayPlans={dayPlans}
+                    onSaveDayPlan={onSaveDayPlan}
+                    onSaveDayReview={onSaveDayReview}
+                    onAddHabit={onAddHabit}
+                    onUpdateHabit={onUpdateHabit}
+                    onDeleteHabit={onDeleteHabit}
+                    onTickHabit={onTickHabit}
+                    onUndoHabitTick={onUndoHabitTick}
+                    onMoveHabitTick={onMoveHabitTick}
                     onAddJournal={onAddJournal}
                     onUpdateJournal={onUpdateJournal}
                     onDeleteJournal={onDeleteJournal}

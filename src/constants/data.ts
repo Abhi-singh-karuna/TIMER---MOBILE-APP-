@@ -115,6 +115,8 @@ export type Recurrence =
     weekdays: number[];
   });
 
+export type Productivity = 'productive' | 'wasted';
+
 export interface TaskStage {
   id: number;
   text: string;
@@ -127,6 +129,7 @@ export interface TaskStage {
   endTime?: string;          // ISO string when subtask was ended
   endTimeMinutes?: number;    // End time in minutes from 00:00 (calculated from startTimeMinutes + durationMinutes)
   syncMode?: SyncMode;        // Per-date sync mode (persisted)
+  productivity?: Productivity; // Tagged productive or wasted; untagged when absent
 }
 
 /**
@@ -165,6 +168,59 @@ export interface JournalEntry {
 }
 
 export const JOURNAL_KEY = '@timer_app_journal';
+
+/** A small repeated action (drink water, call mom). Each tick is a HabitLog that shows as a pin on the planner's time rail. */
+export interface Habit {
+  id: number;
+  name: string;
+  icon: string; // a MaterialIcons name
+  color?: string; // pin colour (older saved habits have none)
+}
+export interface HabitLog {
+  id: number;
+  habitId: number;
+  day: string;         // YYYY-MM-DD (logical day)
+  timeMinutes: number; // clock minutes from midnight when it was ticked
+}
+export const DAY_REVIEWS_KEY = '@timer_app_day_reviews';
+
+/** One end-of-day review per logical day. */
+export interface DayReview {
+  day: string;          // YYYY-MM-DD (logical day)
+  rating: number;       // 1-5, 0 when not rated
+  mood: string[];
+  win: string;          // What good have I done today?
+  poorly: string;       // What went poorly, and what did it teach me?
+  change: string;       // What will I do differently tomorrow?
+  top3: string[];       // Tomorrow's top 3
+  savedAt: number;
+}
+
+export const DAY_PLANS_KEY = '@timer_app_day_plans';
+
+/** One morning plan per logical day. */
+export interface DayPlan {
+  day: string;                 // YYYY-MM-DD (logical day)
+  intention: string;           // What good shall I do today?
+  energy: string;              // High / Steady / Low, '' when not picked
+  priorities: { text: string; inIdeas: boolean; ideaId?: number }[]; // top priorities; inIdeas = already sent to the idea tray
+  obstacles: string;           // What could get in the way?
+  goalMinutes: number;         // productive time you aim for
+  budget: number;              // money you plan to spend, 0 = none
+  savedAt: number;
+}
+
+export const HABITS_KEY = '@timer_app_habits';
+export const HABIT_LOGS_KEY = '@timer_app_habit_logs';
+export const HABIT_ICONS = ['local-drink', 'call', 'directions-walk', 'face', 'fitness-center', 'self-improvement', 'menu-book', 'bedtime', 'medication', 'restaurant', 'wb-sunny', 'pets', 'smoking-rooms', 'local-bar', 'local-cafe'];
+export const HABIT_COLORS = ['#29B6F6', '#EC407A', '#66BB6A', '#FFA726', '#AB47BC', '#26C6DA', '#EF5350', '#FDD835'];
+export const habitColor = (h: { id: number; color?: string }) => h.color ?? HABIT_COLORS[h.id % HABIT_COLORS.length];
+export const DEFAULT_HABITS: Habit[] = [
+  { id: 1, name: 'Drink water', icon: 'local-drink', color: HABIT_COLORS[0] },
+  { id: 2, name: 'Call mom', icon: 'call', color: HABIT_COLORS[1] },
+  { id: 3, name: 'Walk', icon: 'directions-walk', color: HABIT_COLORS[2] },
+  { id: 4, name: 'Face wash', icon: 'face', color: HABIT_COLORS[3] },
+];
 export const JOURNAL_CURRENCY = '₹';
 export const JOURNAL_CATEGORIES = ['Food', 'Travel', 'Tools', 'Other'];
 

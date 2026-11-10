@@ -36,6 +36,7 @@ import Animated, {
     cancelAnimation,
     runOnJS,
     withSpring,
+    useAnimatedReaction,
     useAnimatedStyle,
     useSharedValue,
     withRepeat,
@@ -43,7 +44,16 @@ import Animated, {
     withTiming,
 } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { Task, TaskStage, StageStatus, Idea, JournalEntry, JOURNAL_CURRENCY } from '../../../constants/data';
+import type { SharedValue } from 'react-native-reanimated';
+import { HabitPanel } from './HabitPanel';
+import HabitActionPopup from './HabitActionPopup';
+import SlideAddPopup from './SlideAddPopup';
+import EntryBubble, { EntryDraft } from './EntryBubble';
+import SubtaskBubble from './SubtaskBubble';
+import DayReviewSheet from './DayReviewSheet';
+import DayPlanSheet from './DayPlanSheet';
+import JournalMarkPopup, { formatMark } from './JournalMarkPopup';
+import { Task, TaskStage, StageStatus, Productivity, Idea, JournalEntry, Habit, HabitLog, DayReview, DayPlan, habitColor, JOURNAL_CURRENCY } from '../../../constants/data';
 import IdeaTray from './IdeaTray';
 import JournalSheet, { JournalSubtask } from './JournalSheet';
 import { getLogicalDate, toDisplayMinutes } from '../../../utils/dailyStartTime';
@@ -65,6 +75,7 @@ export interface AgendaItem {
     startTimeMinutes: number;
     durationMinutes: number;
     status: StageStatus;
+    productivity?: Productivity;
     /** Minutes from the day start (0–1440). */
     ds: number;
 }
@@ -88,12 +99,29 @@ export interface AgendaViewProps {
     onAddSubtask?: (taskId: number, startTimeMinutes: number, durationMinutes?: number, ideaId?: number) => void;
     /** Idea tray (embedded planner): subtasks not placed on any task yet. */
     ideas?: Idea[];
-    onAddIdea?: (title: string, dueDate: string) => void;
+    onAddIdea?: (title: string, dueDate: string) => number | void;
     onDeleteIdea?: (id: number) => void;
     ideasOpen?: boolean;
     onIdeasOpenChange?: (open: boolean) => void;
     /** Day journal (embedded planner): notes and expenses, pulled up from the bottom. */
     journal?: JournalEntry[];
+    /** End-of-day reviews (one per logical day), opened from the header. */
+    dayReviews?: DayReview[];
+    onSaveDayReview?: (review: DayReview) => void | Promise<void>;
+    /** Morning plans (one per logical day), opened from the header. */
+    dayPlans?: DayPlan[];
+    onSaveDayPlan?: (plan: DayPlan) => void | Promise<void>;
+    /** Habit ticks are pinned on the time rail at the minute they were done. */
+    habits?: Habit[];
+    habitLogs?: HabitLog[];
+    onUndoHabitTick?: (logId: number) => void;
+    onMoveHabitTick?: (logId: number, timeMinutes: number) => void;
+    onAddHabit?: (name: string, icon: string, color: string) => void;
+    onUpdateHabit?: (habit: Habit) => void;
+    onDeleteHabit?: (id: number) => void;
+    onTickHabit?: (habitId: number, day: string, timeMinutes: number) => void;
+    habitsOpen?: boolean;
+    onHabitsOpenChange?: (open: boolean) => void;
     onAddJournal?: (entry: Omit<JournalEntry, 'id' | 'createdAt'>) => void;
     onUpdateJournal?: (entry: JournalEntry) => void;
     onDeleteJournal?: (id: number) => void;
@@ -195,7 +223,62 @@ interface EditCallbacks {
     onCommit: (item: AgendaItem, newStart: number, newDuration: number) => void;
     onDelete: (item: AgendaItem) => void;
     onStatus: (item: AgendaItem, x: number, y: number) => void;
+    onTag: (item: AgendaItem) => void;
     onEdit?: (item: AgendaItem) => void;
+}
+
+const PRODUCTIVITY: Record<Productivity, { color: string; icon: keyof typeof MaterialIcons.glyphMap; bg: string }> = {
+    productive: { color: '#5EEA8A', icon: 'bolt', bg: '#1D5A33' },
+    wasted: { color: '#FF6F61', icon: 'local-fire-department', bg: '#6A2A23' },
+};
+
+/** Focus dome: a green bolt when productive, a grey pause when not. Tap flips it; the icon springs in. */
+function TagDome({ value, onPress, size = 22 }: { value?: Productivity; onPress: () => void; size?: number }) {
+    const on = value === 'productive';
+    return (
+        <TouchableOpacity
+            activeOpacity={0.7}
+            hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
+            onPress={onPress}
+            style={[
+                styles.tagDome,
+                { width: size, height: size, borderRadius: size / 2 },
+                on
+                    ? { backgroundColor: '#1D6B3A', borderColor: 'rgba(94,234,138,0.7)', boxShadow: '0 0 12px rgba(94,234,138,0.6), inset 0 1px 0 rgba(255,255,255,0.3), 0 3px 6px rgba(0,0,0,0.6)', transform: [{ scale: 1.08 }] }
+                    : { backgroundColor: '#2A2D34', borderColor: 'rgba(255,255,255,0.12)', boxShadow: 'inset 0 1px 0 rgba(255,255,255,0.14), 0 3px 6px rgba(0,0,0,0.6)' },
+            ]}
+        >
+            <Animated.View key={on ? 'on' : 'off'} entering={ZoomIn.springify().damping(12)}>
+                <MaterialIcons name={on ? 'bolt' : 'pause'} size={size * 0.62} color={on ? '#FFFFFF' : 'rgba(255,255,255,0.6)'} />
+            </Animated.View>
+        </TouchableOpacity>
+    );
+}
+
+/** Header round button (raised dome in a socket) with one icon. */
+function HeaderDome({ icon, color, onPress }: { icon: keyof typeof MaterialIcons.glyphMap; color: string; onPress: () => void }) {
+    return (
+        <View style={styles.domeSocket}>
+            <TouchableOpacity style={styles.dome} activeOpacity={0.7} onPress={onPress}>
+                <MaterialIcons name={icon} size={17} color={color} />
+            </TouchableOpacity>
+        </View>
+    );
+}
+
+/** Header review button: a raised dome in a socket. Gold star until the day is reviewed, then a green dome with the rating. */
+function ReviewDome({ rating, reviewed, onPress }: { rating?: number; reviewed: boolean; onPress: () => void }) {
+    return (
+        <View style={styles.domeSocket}>
+            <TouchableOpacity style={styles.dome} activeOpacity={0.7} onPress={onPress}>
+                {reviewed && rating ? (
+                    <Text style={styles.reviewNum}>{rating}</Text>
+                ) : (
+                    <MaterialIcons name={reviewed ? 'check' : 'star'} size={17} color={reviewed ? '#7BE18A' : '#FFD54F'} />
+                )}
+            </TouchableOpacity>
+        </View>
+    );
 }
 
 /** Small raised round action button (status / delete) shown on the selected stage. */
@@ -228,7 +311,7 @@ interface PlannerBlockProps extends EditCallbacks {
 }
 
 /** A planner block: tap to select, then drag to move (5-minute steps), drag the bottom grip to resize, or delete. */
-function PlannerBlock({ item, itemKey, left, width, hr, dailyStartMinutes, selected, dimmed, notes, spend, onSelect, onDragState, onCommit, onDelete, onStatus, onEdit }: PlannerBlockProps) {
+function PlannerBlock({ item, itemKey, left, width, hr, dailyStartMinutes, selected, dimmed, notes, spend, onSelect, onDragState, onCommit, onDelete, onStatus, onTag, onEdit }: PlannerBlockProps) {
     const th = themeFor(item.status);
     const live = item.status === 'Process';
     const dy = useSharedValue(0);
@@ -436,7 +519,7 @@ function PlannerBlock({ item, itemKey, left, width, hr, dailyStartMinutes, selec
                 style={[styles.blockTouch, compact && { flexDirection: 'row', alignItems: 'center', gap: 6 }]}
             >
                 <View style={[styles.blockHead, compact && { flex: 1 }]}>
-                    <View style={[styles.blockDisc, { backgroundColor: th.dot }]} />
+                    <TagDome value={item.productivity} onPress={() => onTag(item)} size={22} />
                     <Text style={[styles.blockName, { color: selected ? '#FFFFFF' : th.name, flex: 1 }, selected && { paddingRight: onEdit ? 94 : 62 }]} numberOfLines={compact ? 1 : 2}>{item.text}</Text>
                 </View>
                 <View style={compact ? undefined : styles.blockMeta}>
@@ -656,7 +739,96 @@ function SlideLayer({ hr, snap, enabled, selectedActive, onSlide, onSliding, onL
     );
 } // display minutes (0-1440) from the day start
 
+/** Hold a mark on the rail and drag it along the time axis; the planner shows a guide line with the time while it moves. */
+export interface MarkDragApi {
+    x: SharedValue<number>;
+    y: SharedValue<number>;
+    on: SharedValue<number>;
+    onStart: (kind: 'note' | 'expense' | 'habit', id: number, meta: { color: string; icon: string }) => void;
+    onEnd: (kind: 'note' | 'expense' | 'habit', id: number, pageY: number) => void;
+    lock: (locked: boolean) => void;
+}
+
+function DragMark({ api, kind, id, color, icon, enabled, onTouch, style, children }: {
+    api?: MarkDragApi;
+    kind: 'note' | 'expense' | 'habit';
+    id: number;
+    color: string;
+    icon: string;
+    enabled: boolean;
+    onTouch: (active: boolean) => void;
+    style?: any;
+    children: React.ReactNode;
+}) {
+    const cb = useRef({ api, kind, id, color, icon });
+    cb.current = { api, kind, id, color, icon };
+    const arm = useCallback(() => {
+        Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+        const c = cb.current;
+        c.api?.lock(true);
+        c.api?.onStart(c.kind, c.id, { color: c.color, icon: c.icon });
+    }, []);
+    const release = useCallback((y: number) => {
+        const c = cb.current;
+        c.api?.lock(false);
+        c.api?.onEnd(c.kind, c.id, y);
+    }, []);
+    const dx = api?.x, dy = api?.y, don = api?.on;
+    const pan = useMemo(() => Gesture.Pan()
+        .enabled(enabled && !!api)
+        .activateAfterLongPress(300)
+        .onStart((e) => {
+            'worklet';
+            if (!dx || !dy || !don) return;
+            dx.value = e.absoluteX;
+            dy.value = e.absoluteY;
+            don.value = 1;
+            runOnJS(arm)();
+        })
+        .onUpdate((e) => {
+            'worklet';
+            if (!dx || !dy) return;
+            dx.value = e.absoluteX;
+            dy.value = e.absoluteY;
+        })
+        .onFinalize((e) => {
+            'worklet';
+            if (don && don.value === 1) {
+                don.value = 0;
+                runOnJS(release)(e.absoluteY);
+            }
+        }), [dx, dy, don, arm, release, enabled, api]);
+    return (
+        <GestureDetector gesture={pan}>
+            <View
+                style={style}
+                onTouchStart={() => onTouch(true)}
+                onTouchEnd={() => onTouch(false)}
+                onTouchCancel={() => onTouch(false)}
+            >
+                {children}
+            </View>
+        </GestureDetector>
+    );
+}
+
+/** One habit tick on a day, pinned on the time rail. */
+export interface HabitPin {
+    logId: number;
+    name: string;
+    icon: string;
+    color: string;
+    timeMinutes: number; // clock minutes from midnight
+}
+const HABIT_PIN = 22;
+
 interface SlideAxisProps {
+    drag?: MarkDragApi;
+    /** Notes and expenses of the day, drawn as plain glyphs beside the rail. */
+    jMarks?: JournalEntry[];
+    onJMarkPress?: (items: JournalEntry[], x: number, y: number) => void;
+    pins?: HabitPin[];
+    onPinPress?: (pins: HabitPin[], x: number, y: number) => void;
     hr: number;
     total: number;
     marks: number[];
@@ -672,11 +844,12 @@ interface SlideAxisProps {
 }
 
 /** The hour labels column. Slide a finger up or down along it to select a time range (tap = 30 minutes). */
-function SlideAxis({ hr, total, marks, dailyStartMinutes, isToday, nowY, nowMinutes, enabled, slide, onSlide, onSliding, snap }: SlideAxisProps) {
+function SlideAxis({ drag, jMarks, onJMarkPress, pins, onPinPress, hr, total, marks, dailyStartMinutes, isToday, nowY, nowMinutes, enabled, slide, onSlide, onSliding, snap }: SlideAxisProps) {
     const latest = useRef({ hr, enabled, onSlide, onSliding, snap });
     latest.current = { hr, enabled, onSlide, onSliding, snap };
     const anchor = useRef({ y: 0, min: 0 });
     const lastMin = useRef(0);
+    const touchingMark = useRef(false); // a note / expense / habit mark is being pressed: it owns the touch
     const finish = () => {
         const m = lastMin.current;
         let a = Math.min(anchor.current.min, m);
@@ -689,8 +862,8 @@ function SlideAxis({ hr, total, marks, dailyStartMinutes, isToday, nowY, nowMinu
     };
     const snapMin = (y: number) => Math.max(0, Math.min(1440, Math.round(((y / latest.current.hr) * 60) / latest.current.snap) * latest.current.snap));
     const pan = useRef(PanResponder.create({
-        onStartShouldSetPanResponder: () => latest.current.enabled,
-        onMoveShouldSetPanResponder: () => latest.current.enabled,
+        onStartShouldSetPanResponder: () => latest.current.enabled && !touchingMark.current,
+        onMoveShouldSetPanResponder: () => latest.current.enabled && !touchingMark.current,
         onPanResponderTerminationRequest: () => false,
         onPanResponderGrant: (e) => {
             const y = e.nativeEvent.locationY;
@@ -714,7 +887,7 @@ function SlideAxis({ hr, total, marks, dailyStartMinutes, isToday, nowY, nowMinu
     const hi = slide ? Math.max(slide.a, slide.b) : -1;
     const nowD = isToday ? toDisplayMinutes(nowMinutes, dailyStartMinutes) : -1;
     return (
-        <View style={{ width: PLANNER_AXIS_W, height: total + 10 }} {...pan.panHandlers}>
+        <View style={{ width: PLANNER_AXIS_W, height: total + 10, zIndex: 40, elevation: 40 }} {...pan.panHandlers}>
             {/* day-part rail: the spine is coloured by night / morning / afternoon / evening, ticks and hours sit on it */}
             <View style={styles.rulerGroove} pointerEvents="none" />
             {(() => {
@@ -765,6 +938,108 @@ function SlideAxis({ hr, total, marks, dailyStartMinutes, isToday, nowY, nowMinu
                     </React.Fragment>
                 );
             })}
+            {(() => {
+                // notes and expenses: a plain glyph left of the rail at the minute; close ones merge into one counted glyph
+                if (!jMarks || jMarks.length === 0) return null;
+                const sorted = jMarks
+                    .map(e => ({ e, y: (toDisplayMinutes(e.timeMinutes, dailyStartMinutes) / 60) * hr }))
+                    .sort((a, b) => a.y - b.y);
+                const groups: { y: number; list: JournalEntry[] }[] = [];
+                sorted.forEach(({ e, y }) => {
+                    const g = groups[groups.length - 1];
+                    if (g && y - g.y < 20) g.list.push(e);
+                    else groups.push({ y, list: [e] });
+                });
+                return groups.map(g => {
+                    const hasNote = g.list.some(e => e.type === 'note');
+                    const color = hasNote ? '#9CC2FF' : '#FFD54F';
+                    const total = g.list.reduce((sum, e) => sum + (e.type === 'expense' ? e.amount ?? 0 : 0), 0);
+                    const label = total >= 1000 ? `${Math.round((total / 1000) * 10) / 10}k` : String(Math.round(total));
+                    const pillW = 30 + label.length * 6.2;
+                    const markLeft = hasNote ? 35 : Math.max(2, 46 - pillW / 2);
+                    return (
+                        <DragMark
+                            key={`jm-${g.list.map(e => e.id).join('-')}`}
+                            api={drag}
+                            kind={g.list[0].type}
+                            id={g.list[0].id}
+                            color={color}
+                            icon={g.list[0].type === 'note' ? 'sticky-note-2' : 'payments'}
+                            enabled={g.list.length === 1}
+                            onTouch={(a) => { touchingMark.current = a; }}
+                            style={[styles.jMark, { top: g.y - 11, left: markLeft }]}
+                        >
+                        <TouchableOpacity
+                            activeOpacity={0.7}
+                            hitSlop={{ top: 4, bottom: 4, left: 6, right: 2 }}
+                            onPress={(ev) => onJMarkPress?.(g.list, ev.nativeEvent.pageX, ev.nativeEvent.pageY)}
+                            style={hasNote ? styles.jNote : styles.jCoin}
+                        >
+                            {hasNote ? (
+                                <MaterialIcons name="sticky-note-2" size={13} color={color} />
+                            ) : (
+                                <>
+                                    <View style={styles.jCoinBadge}><Text style={styles.jCoinBadgeText}>₹</Text></View>
+                                    <Text style={styles.jMarkAmount}>{label}</Text>
+                                </>
+                            )}
+                            {g.list.length > 1 && (
+                                <View style={styles.jMarkCount}>
+                                    <Text style={styles.jMarkCountText}>{g.list.length}</Text>
+                                </View>
+                            )}
+                        </TouchableOpacity>
+                        </DragMark>
+                    );
+                });
+            })()}
+            {(() => {
+                // habit ticks: a pin on the spine at the minute it was done; pins closer than one pin merge into a counted pin
+                if (!pins || pins.length === 0) return null;
+                const sorted = pins
+                    .map(p => ({ p, y: (toDisplayMinutes(p.timeMinutes, dailyStartMinutes) / 60) * hr }))
+                    .sort((a, b) => a.y - b.y);
+                const groups: { y: number; list: HabitPin[] }[] = [];
+                sorted.forEach(({ p, y }) => {
+                    const g = groups[groups.length - 1];
+                    if (g && y - g.y < HABIT_PIN) g.list.push(p);
+                    else groups.push({ y, list: [p] });
+                });
+                return groups.map(g => {
+                    const last = g.list[g.list.length - 1];
+                    return (
+                        <Animated.View
+                            key={`hp-${g.list.map(p => p.logId).join('-')}`}
+                            entering={ZoomIn.duration(220)}
+                            style={[styles.habitPinWrap, { top: g.y - HABIT_PIN / 2 }]}
+                        >
+                            <DragMark
+                                api={drag}
+                                kind="habit"
+                                id={last.logId}
+                                color={last.color}
+                                icon={last.icon}
+                                enabled={g.list.length === 1}
+                                onTouch={(a) => { touchingMark.current = a; }}
+                            >
+                                <TouchableOpacity
+                                    activeOpacity={0.8}
+                                    hitSlop={{ top: 4, bottom: 4, left: 4, right: 4 }}
+                                    onPress={(ev) => onPinPress?.(g.list, ev.nativeEvent.pageX, ev.nativeEvent.pageY)}
+                                    style={[styles.habitPin, { backgroundColor: last.color }]}
+                                >
+                                    <MaterialIcons name={last.icon as any} size={13} color="#0A0C10" />
+                                </TouchableOpacity>
+                            </DragMark>
+                            {g.list.length > 1 && (
+                                <View style={styles.habitPinCount} pointerEvents="none">
+                                    <Text style={styles.habitPinCountText}>{g.list.length}</Text>
+                                </View>
+                            )}
+                        </Animated.View>
+                    );
+                });
+            })()}
             {isToday && (
                 <View style={[styles.plannerNowChip, { top: nowY - 12 }]} pointerEvents="none">
                     <Text style={styles.plannerNowText}>{formatHHMM(nowMinutes)}</Text>
@@ -800,6 +1075,12 @@ interface DaySectionProps extends EditCallbacks {
     onLockScroll?: (locked: boolean) => void;
     /** Journal badges by `${taskId}:${stageId}` (planner cards show them). */
     badges?: Record<string, { notes: number; spend: number }>;
+    /** Habit ticks of this day, pinned on the time rail. */
+    markDrag?: MarkDragApi;
+    jMarks?: JournalEntry[];
+    onJMarkPress?: (items: JournalEntry[], x: number, y: number) => void;
+    habitPins?: HabitPin[];
+    onHabitPinPress?: (pins: HabitPin[], x: number, y: number) => void;
     /** Reports the y offset (within this section) of the NOW marker. */
     onNowY?: (y: number) => void;
 }
@@ -807,7 +1088,7 @@ interface DaySectionProps extends EditCallbacks {
 /** One day of the infinite agenda: header + either the list timeline or the 24h planner grid. */
 const DaySection = React.memo(function DaySection({
     dayKey, mode, allTasks, showDisabledTasks, dailyStartMinutes, nowMinutes, isToday, width, padLeft, padRight, onNowY,
-    selectedKey, dragging, hourPx, hideHeader, win, canSlide, slide, onSlide, onSliding, onLockScroll, badges, onSelect, onDragState, onCommit, onDelete, onStatus, onEdit,
+    selectedKey, dragging, hourPx, hideHeader, win, canSlide, slide, onSlide, onSliding, onLockScroll, badges, markDrag, jMarks, onJMarkPress, habitPins, onHabitPinPress, onSelect, onDragState, onCommit, onDelete, onStatus, onTag, onEdit,
 }: DaySectionProps) {
     const { weekday, date } = dayParts(dayKey);
     const nowD = toDisplayMinutes(nowMinutes, dailyStartMinutes);
@@ -828,6 +1109,7 @@ const DaySection = React.memo(function DaySection({
                         startTimeMinutes: start,
                         durationMinutes: stage.durationMinutes ?? 180,
                         status: (stage.status ?? 'Upcoming') as StageStatus,
+                        productivity: stage.productivity,
                         ds: (((start - dailyStartMinutes) % 1440) + 1440) % 1440,
                     });
                 });
@@ -903,6 +1185,11 @@ const DaySection = React.memo(function DaySection({
                 {hideHeader ? null : header}
                 <View style={{ flexDirection: 'row', height: total + 10, paddingLeft: 14 + padLeft, paddingRight: 14 + padRight }}>
                     <SlideAxis
+                        drag={markDrag}
+                        jMarks={jMarks}
+                        onJMarkPress={onJMarkPress}
+                        pins={habitPins}
+                        onPinPress={onHabitPinPress}
                         hr={HR}
                         total={total}
                         marks={marks}
@@ -984,6 +1271,7 @@ const DaySection = React.memo(function DaySection({
                                         onCommit={onCommit}
                                         onDelete={onDelete}
                                         onStatus={onStatus}
+                                        onTag={onTag}
                                         onEdit={onEdit}
                                     />
                                 );
@@ -1092,7 +1380,7 @@ export default function AgendaView({
     allTasks,
     selectedDate,
     dailyStartMinutes,
-    nowMinutes,
+    nowMinutes: nowMinutesRaw,
     showDisabledTasks = false,
     onUpdateStages,
     embedded = false,
@@ -1108,12 +1396,29 @@ export default function AgendaView({
     ideasOpen = false,
     onIdeasOpenChange,
     journal,
+    dayReviews,
+    onSaveDayReview,
+    dayPlans,
+    onSaveDayPlan,
+    habits,
+    habitLogs,
+    onUndoHabitTick,
+    onMoveHabitTick,
+    onAddHabit,
+    onUpdateHabit,
+    onDeleteHabit,
+    onTickHabit,
+    habitsOpen = false,
+    onHabitsOpenChange,
     onAddJournal,
     onUpdateJournal,
     onDeleteJournal,
     onJournalStageChange,
     journalToggle = 0,
 }: AgendaViewProps) {
+    // The parent ticks four times a second. The planner only needs the clock in 5 second steps (under a pixel of NOW line movement),
+    // which keeps every day section and its marks from re-rendering four times a second.
+    const nowMinutes = Math.floor(nowMinutesRaw * 12) / 12;
     const { width, height: winH } = useWindowDimensions();
     const headerH = embedded ? 0 : HEADER_H; // the embedded (portrait) planner shows a single day without a day header
     const insets = useSafeAreaInsets();
@@ -1127,12 +1432,16 @@ export default function AgendaView({
     const [pickerOpen, setPickerOpen] = useState(false);
     const [slide, setSlide] = useState<SlideRange | null>(null);          // slide-to-add selection on the time axis
     const [sliding, setSliding] = useState(false);
+    const [subBubble, setSubBubble] = useState<{ anchorY: number; time: number; taskId: number; duration: number } | null>(null); // add-subtask bubble beside the rail
+    const [composer, setComposer] = useState<{ draft: EntryDraft; anchorY: number } | null>(null); // the note / expense bubble beside the rail
     const [pickerPayload, setPickerPayload] = useState<{ start: number; dur?: number } | null>(null);
     // slide-to-add sheet: task + name, keyboard-aware, drag the grabber down to dismiss
     const [addTaskId, setAddTaskId] = useState<number | null>(null);
     const [addName, setAddName] = useState('');
     const [nameError, setNameError] = useState(false);
     const [kbH, setKbH] = useState(0);
+    const [reviewOpen, setReviewOpen] = useState(false);
+    const [planOpen, setPlanOpen] = useState(false);
     const nameRef = useRef<TextInputInstance>(null);
     const sheetY = useSharedValue(0);
     const sheetAnim = useAnimatedStyle(() => ({ transform: [{ translateY: sheetY.value }] }));
@@ -1157,14 +1466,29 @@ export default function AgendaView({
         return () => { show.remove(); showA.remove(); hide.remove(); hideA.remove(); };
     }, []);
     useEffect(() => {
-        if (!slide) { setPendingIdea(null); setAddName(''); setNameError(false); sheetY.value = 0; Keyboard.dismiss(); setTaskPick(false); }
+        if (!slide) { setPendingIdea(null); setAddName(''); setNameError(false); sheetY.value = 0; Keyboard.dismiss(); setTaskPick(false); setSlideMenu(null); }
     }, [slide, sheetY]);
     dismissRef.current = () => { Keyboard.dismiss(); setSlide(null); };
 
-    useEffect(() => { onSlideActiveChange?.(embedded && !!slide); }, [embedded, slide, onSlideActiveChange]);
+    useEffect(() => { onSlideActiveChange?.(embedded && (!!slide || !!composer || !!subBubble || reviewOpen || planOpen)); }, [embedded, slide, composer, subBubble, reviewOpen, planOpen, onSlideActiveChange]);
+    // a finished selection opens the add popup beside it; an idea drop goes straight to the task choice
+    useEffect(() => {
+        if (!embedded || !slide || sliding) { if (!slide) setSlideMenu(null); return; }
+        const mid = (Math.min(slide.a, slide.b) + Math.max(slide.a, slide.b)) / 2;
+        panelRef.current?.measureInWindow((_x, y) => {
+            panelTopRef.current = y;
+            panelTopSV.value = y;
+            const yy = y + (mid / 60) * hourPx - scrollYSV.value;
+            setMenuAnchor({ x: 14 + sidePadL + PLANNER_AXIS_W + 14, y: Math.max(y + 40, Math.min(yy, y + viewHRef.current - 40)) });
+            setSlideMenu(pendingIdea ? 'task' : 'type');
+        });
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [slide, sliding]);
     // idea tray: the idea being placed (its name pre-fills the add sheet) and whether one is being dragged
     const [pendingIdea, setPendingIdea] = useState<Idea | null>(null);
     const [ideaDragging, setIdeaDragging] = useState(false);
+    const [menuAnchor, setMenuAnchor] = useState({ x: 0, y: 0 });
+    const [slideMenu, setSlideMenu] = useState<null | 'type' | 'habit' | 'task'>(null); // slide-to-add: what to add (subtask, note, expense, habit)
     const [taskPick, setTaskPick] = useState(false); // slide-to-add: the task choice opens inside the same block
     const [zoomOpen, setZoomOpen] = useState(false); // the floating zoom controller shows / hides with one button
     const [days, setDays] = useState<string[]>([]);
@@ -1195,6 +1519,8 @@ export default function AgendaView({
     const ideaX = useSharedValue(0);
     const ideaY = useSharedValue(0);
     const ideaOn = useSharedValue(0);
+    const habitMode = useSharedValue(0); // 1 while a habit (not an idea) is dragged
+    const habitMaxSV = useSharedValue(1439); // latest minute a habit can be dropped on (any time of the day, future included)
     const panelTopSV = useSharedValue(0);
     const zoneTopSV = useSharedValue(99999);
     const winBucket = useRef(-1);
@@ -1333,6 +1659,14 @@ export default function AgendaView({
         }
     }, [onUpdateStages]);
 
+    const handleTag = useCallback((item: AgendaItem) => {
+        if (!onUpdateStages) return;
+        const next: Productivity | undefined = item.productivity === 'productive' ? undefined : 'productive';
+        const stages = (item.task.stages || []).map(st => (st.id === item.id ? { ...st, productivity: next } : st));
+        onUpdateStages(item.task, stages);
+        Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    }, [onUpdateStages]);
+
     const handleStatus = useCallback((item: AgendaItem, x: number, y: number) => {
         Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
         setPopup({ item, x, y });
@@ -1382,9 +1716,9 @@ export default function AgendaView({
     // ---- idea tray: place an idea by tap (near the middle of the screen) or by dragging it onto the planner ----
     const ideaBottom = 64 + Math.max(insets.bottom, 0);
     const ideaZoneTop = winH - ideaBottom - 60; // below this line a dropped idea is cancelled (back on the tray)
-    const minuteAtY = (pageY: number) => {
+    const minuteAtY = (pageY: number, step = 5) => {
         const m = ((scrollYSV.value + (pageY - panelTopRef.current)) / hourPx) * 60;
-        return Math.max(0, Math.min(1410, Math.round(m / 5) * 5));
+        return Math.max(0, Math.min(step === 1 ? 1439 : 1410, Math.round(m / step) * step));
     };
     const placeIdea = (idea: Idea) => {
         const mid = minuteAtY(panelTopRef.current + viewHRef.current / 2);
@@ -1393,7 +1727,7 @@ export default function AgendaView({
     };
     useEffect(() => { zoneTopSV.value = ideaZoneTop; }, [ideaZoneTop, zoneTopSV]);
     const ideaBandStyle = useAnimatedStyle(() => {
-        if (ideaOn.value !== 1 || ideaY.value >= zoneTopSV.value) return { opacity: 0 };
+        if (ideaOn.value !== 1 || habitMode.value === 1 || ideaY.value >= zoneTopSV.value) return { opacity: 0 };
         const hr = hourSV.value;
         const m = Math.max(0, Math.min(1410, Math.round((((scrollYSV.value + ideaY.value - panelTopSV.value) / hr) * 60) / 5) * 5));
         return { opacity: 1, top: (m / 60) * hr - scrollYSV.value, height: Math.max(10, (30 / 60) * hr) };
@@ -1402,6 +1736,40 @@ export default function AgendaView({
         panelRef.current?.measureInWindow((_x, y) => { panelTopRef.current = y; panelTopSV.value = y; });
         setPendingIdea(idea);
         setIdeaDragging(true);
+    };
+    // habit drag: hold a habit in the popup and drop it on the planner to log it at that time
+    const [habitDragging, setHabitDragging] = useState(false);
+    // the habit guide: a line across the planner at the drop time, a time chip and a preview pin on the rail
+    const [habitDragMeta, setHabitDragMeta] = useState<{ color: string; icon: string } | null>(null);
+    const [habitDragMin, setHabitDragMin] = useState(0);
+    const habitMinute = (): number => {
+        'worklet';
+        const hr = hourSV.value;
+        const m = Math.round(((scrollYSV.value + ideaY.value - panelTopSV.value) / hr) * 60); // whole minutes
+        return Math.max(0, Math.min(habitMaxSV.value, m));
+    };
+    useAnimatedReaction(
+        () => (ideaOn.value === 1 && habitMode.value === 1 ? habitMinute() : -1),
+        (m, prev) => { if (m !== prev && m >= 0) runOnJS(setHabitDragMin)(m); },
+    );
+    const habitGuideStyle = useAnimatedStyle(() => {
+        if (ideaOn.value !== 1 || habitMode.value !== 1 || ideaY.value >= zoneTopSV.value) return { opacity: 0 };
+        return { opacity: 1, top: (habitMinute() / 60) * hourSV.value - scrollYSV.value - 11 };
+    });
+    const dragHabitStart = (_h: Habit) => {
+        panelRef.current?.measureInWindow((_x, y) => { panelTopRef.current = y; panelTopSV.value = y; });
+        habitMode.value = 1;
+        habitMaxSV.value = 1439;
+        setHabitDragMeta({ color: habitColor(_h), icon: _h.icon });
+        setHabitDragging(true);
+    };
+    const dragHabitEnd = (h: Habit, _x: number, y: number) => {
+        habitMode.value = 0;
+        setHabitDragging(false);
+        if (y >= ideaZoneTop || !onTickHabit) return;
+        const dm = Math.min(minuteAtY(y, 1), habitMaxSV.value);
+        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+        onTickHabit(h.id, selectedKey, (dailyStartMinutes + dm) % 1440);
     };
     const dragIdeaEnd = (_idea: Idea, _x: number, y: number) => {
         setIdeaDragging(false);
@@ -1490,10 +1858,110 @@ export default function AgendaView({
         return list;
     }, [allTasks, selectedKey, showDisabledTasks]);
 
+    // ---- notes and expenses drawn beside the time rail (tap one to read, edit or delete) ----
+    const journalMarksByDay = useMemo(() => {
+        const map: Record<string, JournalEntry[]> = {};
+        (journal ?? []).forEach(e => { (map[e.day] ?? (map[e.day] = [])).push(e); });
+        return map;
+    }, [journal]);
+    // while the bubble is open, the entry shows live on the rail at its time (the one being edited is replaced by it)
+    const previewMarks = useMemo(() => {
+        if (!composer) return null;
+        const d = composer.draft;
+        const list = (journalMarksByDay[selectedKey] ?? []).filter(e => e.id !== d.id);
+        const amount = parseFloat(d.amount);
+        if (d.type === 'note' || amount > 0) {
+            list.push({ id: -1, day: selectedKey, type: d.type, text: d.text, amount: d.type === 'expense' ? amount : undefined, timeMinutes: d.time, createdAt: 0 });
+        }
+        return list;
+    }, [composer, journalMarksByDay, selectedKey]);
+    const saveComposer = () => {
+        if (!composer) return;
+        const d = composer.draft;
+        const isExpense = d.type === 'expense';
+        const amount = parseFloat(d.amount);
+        if ((isExpense && !(amount > 0)) || !d.text.trim()) return;
+        const base = {
+            day: selectedKey,
+            type: d.type,
+            text: d.text.trim(),
+            amount: isExpense ? Math.round(amount * 100) / 100 : undefined,
+            timeMinutes: ((Math.round(d.time) % 1440) + 1440) % 1440,
+            taskId: d.link?.taskId,
+            stageId: d.link?.stageId,
+        };
+        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+        if (d.id !== undefined) onUpdateJournal?.({ ...base, id: d.id, createdAt: d.createdAt ?? Date.now() });
+        else onAddJournal?.(base);
+        setComposer(null);
+    };
+    const [jMarkPopup, setJMarkPopup] = useState<{ ids: number[]; x: number; y: number } | null>(null);
+    const openJMarkPopup = useCallback((items: JournalEntry[], x: number, y: number) => setJMarkPopup({ ids: items.map(i => i.id), x, y }), []);
+    const jMarkItems = (journal ?? []).filter(e => jMarkPopup?.ids.includes(e.id));
+
+    // ---- habit ticks pinned on the time rail (tap a pin to see / undo) ----
+    const habitPinsByDay = useMemo(() => {
+        const map: Record<string, HabitPin[]> = {};
+        const byId = new Map((habits ?? []).map(h => [h.id, h]));
+        (habitLogs ?? []).forEach(l => {
+            const h = byId.get(l.habitId);
+            if (!h) return;
+            (map[l.day] ?? (map[l.day] = [])).push({ logId: l.id, name: h.name, icon: h.icon, color: habitColor(h), timeMinutes: l.timeMinutes });
+        });
+        return map;
+    }, [habits, habitLogs]);
+    const [habitPopup, setHabitPopup] = useState<{ pins: HabitPin[]; x: number; y: number } | null>(null);
+    const openHabitPopup = useCallback((pins: HabitPin[], x: number, y: number) => setHabitPopup({ pins, x, y }), []);
+
     // locks the page scroll synchronously (a state update arrives a frame too late once the finger moves)
     const lockScroll = useCallback((locked: boolean) => {
         (listRef.current as any)?.getNativeScrollRef?.()?.setNativeProps?.({ scrollEnabled: !locked });
     }, []);
+
+    // a stable scroll handler: the list does not re-render each time the screen above ticks
+    const onPlannerScroll = useCallback((e: { nativeEvent: { contentOffset: { y: number } } }) => {
+        const y = e.nativeEvent.contentOffset.y;
+        scrollYSV.value = y;
+        // the window only matters for the fine minute marks (5m and 1m zoom); a zoom change rebuilds it by itself
+        if (hourPx < 360) return;
+        const viewMin = (viewHRef.current / hourPx) * 60;
+        const top = ((y - headerH) / hourPx) * 60;
+        const bucket = Math.floor(top / Math.max(1, viewMin / 3));
+        if (bucket !== winBucket.current) {
+            winBucket.current = bucket;
+            setWin({ lo: top - viewMin, hi: top + 2 * viewMin });
+        }
+    }, [hourPx, headerH, scrollYSV]);
+
+    // hold + drag a note, expense or habit mark along the time rail to move it (the guide line shows the time)
+    const markFns = useRef({ start: (_k: string, _id: number, _m: { color: string; icon: string }) => {}, end: (_k: string, _id: number, _y: number) => {} });
+    markFns.current = {
+        start: (_k, _id, meta) => {
+            panelRef.current?.measureInWindow((_x, y) => { panelTopRef.current = y; panelTopSV.value = y; });
+            habitMode.value = 1;
+            habitMaxSV.value = 1439;
+            setHabitDragMeta(meta);
+            setHabitDragging(true);
+        },
+        end: (kind, id, y) => {
+            habitMode.value = 0;
+            setHabitDragging(false);
+            if (y >= ideaZoneTop) return;
+            const clock = (dailyStartMinutes + Math.min(minuteAtY(y, 1), 1439)) % 1440;
+            Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+            if (kind === 'habit') onMoveHabitTick?.(id, clock);
+            else {
+                const e = (journal ?? []).find(x => x.id === id);
+                if (e) onUpdateJournal?.({ ...e, timeMinutes: clock });
+            }
+        },
+    };
+    const markDrag = useMemo((): MarkDragApi => ({
+        x: ideaX, y: ideaY, on: ideaOn,
+        onStart: (k, id, meta) => markFns.current.start(k, id, meta),
+        onEnd: (k, id, y) => markFns.current.end(k, id, y),
+        lock: lockScroll,
+    }), [ideaX, ideaY, ideaOn, lockScroll]);
 
     const renderDay = useCallback(({ item: key, index }: { item: string; index: number }) => (
         <DaySection
@@ -1519,14 +1987,20 @@ export default function AgendaView({
             onSelect={handleSelect}
             onLockScroll={lockScroll}
             badges={journalBadges}
+            markDrag={markDrag}
+            jMarks={key === selectedKey && previewMarks ? previewMarks : journalMarksByDay[key]}
+            onJMarkPress={openJMarkPopup}
+            habitPins={habitPinsByDay[key]}
+            onHabitPinPress={openHabitPopup}
             onDragState={setDragging}
             onCommit={handleCommit}
             onDelete={handleDelete}
             onStatus={handleStatus}
+            onTag={handleTag}
             onEdit={onEditStage && key === selectedKey ? onEditStage : undefined}
             onNowY={index === 0 && key === todayKey && mode === 'list' ? (y) => finishInitialScroll(headerH + y - 150) : undefined}
         />
-    ), [mode, allTasks, showDisabledTasks, dailyStartMinutes, nowMinutes, todayKey, width, sidePadL, sidePadR, finishInitialScroll, selectedItemKey, dragging, hourPx, handleSelect, handleCommit, handleDelete, handleStatus, onEditStage, selectedKey, embedded, plannerWidth, slide, lockScroll, journalBadges, onAddSubtask, addTargets.length, win]);
+    ), [mode, allTasks, showDisabledTasks, dailyStartMinutes, nowMinutes, todayKey, width, sidePadL, sidePadR, finishInitialScroll, selectedItemKey, dragging, hourPx, handleSelect, handleCommit, handleDelete, handleStatus, handleTag, onEditStage, selectedKey, embedded, plannerWidth, slide, lockScroll, journalBadges, journalMarksByDay, previewMarks, openJMarkPopup, markDrag, habitPinsByDay, onAddSubtask, addTargets.length, win]);
 
     // ---- zoom rail (portrait): + / - and one-tap steps for the time interval ----
     const ZOOM_STEPS = [{ label: '1m', px: 1500 }, { label: '5m', px: 480 }, { label: '15m', px: 240 }, { label: '30m', px: 130 }, { label: '1h', px: 60 }, { label: '2h', px: 28 }];
@@ -1552,6 +2026,46 @@ export default function AgendaView({
     };
 
     const { weekday, date } = dayParts(headerKey);
+
+    // end-of-day review: the day's numbers are filled in for the sheet
+    const dayReview = useMemo(() => (dayReviews ?? []).find(r => r.day === selectedKey), [dayReviews, selectedKey]);
+    const dayPlan = useMemo(() => (dayPlans ?? []).find(pl => pl.day === selectedKey), [dayPlans, selectedKey]);
+    const reviewStats = useMemo(() => {
+        let productive = 0;
+        let done = 0;
+        let total = 0;
+        expandTasksForDate(allTasks, selectedKey)
+            .filter(t => t && !t.isBacklog && (showDisabledTasks || !t.isDisabled))
+            .forEach(task => {
+                (task.stages || []).forEach(st => {
+                    if (st.startTimeMinutes == null && st.durationMinutes == null) return;
+                    total += 1;
+                    if (st.isCompleted || st.status === 'Done') done += 1;
+                    if (st.productivity === 'productive') productive += st.durationMinutes ?? 0;
+                });
+            });
+        const spent = (journal ?? []).filter(e => e.day === selectedKey && e.type === 'expense').reduce((sum, e) => sum + (e.amount ?? 0), 0);
+        const money = spent >= 1000 ? `${JOURNAL_CURRENCY}${Math.round((spent / 1000) * 10) / 10}k` : `${JOURNAL_CURRENCY}${Math.round(spent)}`;
+        const budgetNote = dayPlan?.budget ? `of ${JOURNAL_CURRENCY}${dayPlan.budget.toLocaleString('en-US')}` : undefined;
+        return { productive: formatDuration(productive), done: `${done} / ${total}`, spent: money, spentNote: budgetNote };
+    }, [allTasks, selectedKey, showDisabledTasks, journal, dayPlan]);
+    // morning plan: productive minutes already placed on the day, and the average daily spend of the past week
+    const plannedProductive = useMemo(() => {
+        let m = 0;
+        expandTasksForDate(allTasks, selectedKey)
+            .filter(t => t && !t.isBacklog && (showDisabledTasks || !t.isDisabled))
+            .forEach(task => (task.stages || []).forEach(st => {
+                if (st.productivity === 'productive' && (st.startTimeMinutes != null || st.durationMinutes != null)) m += st.durationMinutes ?? 0;
+            }));
+        return m;
+    }, [allTasks, selectedKey, showDisabledTasks]);
+    const avgSpendLabel = useMemo(() => {
+        const days = new Set(Array.from({ length: 7 }, (_, i) => addDays(selectedKey, -(i + 1))));
+        const total = (journal ?? []).filter(e => e.type === 'expense' && days.has(e.day)).reduce((sum, e) => sum + (e.amount ?? 0), 0);
+        if (total <= 0) return 'No spending logged last week';
+        const avg = total / 7;
+        return `Last 7 days: ${JOURNAL_CURRENCY}${avg >= 1000 ? `${Math.round((avg / 1000) * 10) / 10}k` : Math.round(avg)} a day`;
+    }, [journal, selectedKey]);
 
     const content = (
         <View style={[styles.container, { paddingTop: Math.max(insets.top, 14) }]}>
@@ -1587,20 +2101,19 @@ export default function AgendaView({
                     <Text style={styles.titleSub}>{weekday.slice(0, 3)} · {date}</Text>
                 </View>
                 )}
-                {embedded && addTargets.length > 0 && !!onAddSubtask && (
-                    <TouchableOpacity
-                        style={styles.jumpBtn}
-                        activeOpacity={0.8}
-                        onPress={() => {
-                            Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-                            const startAt = (Math.round(nowMinutes / 5) * 5) % 1440;
-                            if (addTargets.length === 1) onAddSubtask(addTargets[0].id, startAt);
-                            else { setPickerPayload({ start: startAt }); setPickerOpen(true); }
-                        }}
-                    >
-                        <MaterialIcons name="add" size={15} color="#7BE18A" />
-                        <Text style={[styles.jumpText, { color: '#7BE18A' }]}>ADD</Text>
-                    </TouchableOpacity>
+                {embedded && !!onSaveDayPlan && (
+                    <HeaderDome
+                        icon="wb-sunny"
+                        color={dayPlan ? '#7BE18A' : '#FFB347'}
+                        onPress={() => { Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light); setPlanOpen(true); }}
+                    />
+                )}
+                {embedded && !!onSaveDayReview && (
+                    <ReviewDome
+                        rating={dayReview ? dayReview.rating : undefined}
+                        reviewed={!!dayReview}
+                        onPress={() => { Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light); setReviewOpen(true); }}
+                    />
                 )}
                 {!embedded && headerKey !== todayKey && (
                     <TouchableOpacity style={styles.jumpBtn} onPress={jumpToToday} activeOpacity={0.8}>
@@ -1643,18 +2156,7 @@ export default function AgendaView({
                     extraData={`${mode}|${Math.floor(nowMinutes)}|${allTasks.length}|${selectedItemKey}|${dragging}|${hourPx}|${slide ? `${slide.a}-${slide.b}` : 'none'}`}
                     scrollEnabled={!dragging && !pinching}
                     pinchGestureEnabled={false}
-                    onScroll={(e) => {
-                        const y = e.nativeEvent.contentOffset.y;
-                        scrollYSV.value = y;
-                        // fine zoom: keep a window of the day (a screen either side) for the minute marks
-                        const viewMin = (viewHRef.current / hourPx) * 60;
-                        const top = ((y - headerH) / hourPx) * 60;
-                        const bucket = Math.floor(top / Math.max(1, viewMin / 3));
-                        if (bucket !== winBucket.current) {
-                            winBucket.current = bucket;
-                            setWin({ lo: top - viewMin, hi: top + 2 * viewMin });
-                        }
-                    }}
+                    onScroll={onPlannerScroll}
                     scrollEventThrottle={16}
                     showsVerticalScrollIndicator={false}
                     onEndReached={loadLater}
@@ -1670,6 +2172,20 @@ export default function AgendaView({
                     contentContainerStyle={{ paddingBottom: (embedded ? 150 : 30) + Math.max(insets.bottom, 0) }}
                 />
                 </Animated.View>
+                {embedded && habitDragging && habitDragMeta && (
+                    <Animated.View
+                        pointerEvents="none"
+                        style={[styles.habitGuide, { left: 14 + sidePadL, right: 14 + sidePadR }, habitGuideStyle]}
+                    >
+                        <View style={[styles.habitGuideLine, { backgroundColor: habitDragMeta.color }]} />
+                        <View style={[styles.habitPin, styles.habitGuidePin, { backgroundColor: habitDragMeta.color }]}>
+                            <MaterialIcons name={habitDragMeta.icon as any} size={13} color="#0A0C10" />
+                        </View>
+                        <View style={styles.habitGuideChip}>
+                            <Text style={styles.habitGuideText}>{formatHHMM((dailyStartMinutes + habitDragMin) % 1440)}</Text>
+                        </View>
+                    </Animated.View>
+                )}
                 {embedded && (
                     <Animated.View
                         pointerEvents="none"
@@ -1719,9 +2235,112 @@ export default function AgendaView({
             )}
             </View>
 
+            <DayPlanSheet
+                visible={planOpen}
+                day={selectedKey}
+                dayLabel={`${dayParts(selectedKey).weekday.slice(0, 3).toUpperCase()} ${dayParts(selectedKey).date.toUpperCase()}`}
+                plannedMinutes={plannedProductive}
+                avgSpendLabel={avgSpendLabel}
+                initial={dayPlan}
+                keyboardHeight={kbH}
+                topInset={insets.top}
+                bottomInset={insets.bottom}
+                onAddIdea={(title, due) => onAddIdea?.(title, due)}
+                onRemoveIdea={(id) => onDeleteIdea?.(id)}
+                onSave={(pl) => onSaveDayPlan?.(pl)}
+                onClose={() => setPlanOpen(false)}
+            />
+
+            <DayReviewSheet
+                visible={reviewOpen}
+                day={selectedKey}
+                dayLabel={`${dayParts(selectedKey).weekday.slice(0, 3).toUpperCase()} ${dayParts(selectedKey).date.toUpperCase()}`}
+                stats={reviewStats}
+                initial={dayReview}
+                keyboardHeight={kbH}
+                topInset={insets.top}
+                bottomInset={insets.bottom}
+                onSave={(r) => onSaveDayReview?.(r)}
+                onClose={() => setReviewOpen(false)}
+            />
+
+            {subBubble && (
+                <SubtaskBubble
+                    anchorY={subBubble.anchorY}
+                    left={14 + sidePadL + PLANNER_AXIS_W + 14}
+                    keyboardHeight={kbH}
+                    topInset={insets.top}
+                    tasks={addTargets}
+                    initialTaskId={subBubble.taskId}
+                    initialTime={subBubble.time}
+                    onSave={(taskId, name, time) => {
+                        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+                        // the subtask takes the length that was selected on the planner
+                        const dur = subBubble.duration;
+                        if (onQuickAdd) onQuickAdd(taskId, name, time, dur);
+                        else onAddSubtask?.(taskId, time, dur);
+                        setSubBubble(null);
+                    }}
+                    onClose={() => setSubBubble(null)}
+                />
+            )}
+
+            {composer && (
+                <EntryBubble
+                    draft={composer.draft}
+                    anchorY={composer.anchorY}
+                    left={14 + sidePadL + PLANNER_AXIS_W + 14}
+                    keyboardHeight={kbH}
+                    topInset={insets.top}
+                    subtasks={journalSubtasks}
+                    onChange={(d) => setComposer(c => (c ? { ...c, draft: d } : c))}
+                    onSave={saveComposer}
+                    onClose={() => setComposer(null)}
+                />
+            )}
+
+            <JournalMarkPopup
+                visible={!!jMarkPopup && jMarkItems.length > 0}
+                position={jMarkPopup ? { x: jMarkPopup.x, y: jMarkPopup.y } : { x: 0, y: 0 }}
+                items={jMarkItems}
+                onClose={() => setJMarkPopup(null)}
+                onEdit={(id) => {
+                    const e = (journal ?? []).find(x => x.id === id);
+                    const y = jMarkPopup?.y ?? 200;
+                    setJMarkPopup(null);
+                    if (!e) return;
+                    setComposer({
+                        anchorY: y,
+                        draft: {
+                            id: e.id,
+                            createdAt: e.createdAt,
+                            type: e.type,
+                            text: e.text,
+                            amount: e.amount !== undefined ? String(e.amount) : '',
+                            time: e.timeMinutes,
+                            link: e.taskId !== undefined && e.stageId !== undefined ? { taskId: e.taskId, stageId: e.stageId } : null,
+                        },
+                    });
+                }}
+                onDelete={(id) => { onDeleteJournal?.(id); if (jMarkItems.length <= 1) setJMarkPopup(null); }}
+            />
+
+            <HabitActionPopup
+                visible={!!habitPopup}
+                position={habitPopup ? { x: habitPopup.x, y: habitPopup.y } : { x: 0, y: 0 }}
+                items={habitPopup?.pins ?? []}
+                onClose={() => setHabitPopup(null)}
+                onDelete={(logId) => {
+                    onUndoHabitTick?.(logId);
+                    const rest = (habitPopup?.pins ?? []).filter(x => x.logId !== logId);
+                    setHabitPopup(rest.length ? { ...habitPopup!, pins: rest } : null);
+                }}
+            />
+
             {embedded && !!onAddJournal && !!onUpdateJournal && !!onDeleteJournal && !slide && (
                 <JournalSheet
                     entries={journal ?? []}
+                    habitTicks={habitPinsByDay[selectedKey]}
                     dayKey={selectedKey}
                     todayKey={todayKey}
                     dayLabel={`${dayParts(selectedKey).weekday.slice(0, 3)} · ${dayParts(selectedKey).date}`}
@@ -1762,6 +2381,30 @@ export default function AgendaView({
                 />
             )}
 
+            {embedded && !!onTickHabit && !!onAddHabit && !!onDeleteHabit && (!slide || habitDragging) && (
+                <HabitPanel
+                    visible={habitsOpen}
+                    onClose={() => onHabitsOpenChange?.(false)}
+                    habits={habits ?? []}
+                    todayLogs={(habitLogs ?? []).filter(l => l.day === selectedKey)}
+                    dayLabel={selectedKey === todayKey ? 'TODAY' : `${dayParts(selectedKey).weekday.slice(0, 3)} · ${dayParts(selectedKey).date}`}
+                    bottom={ideaBottom}
+                    right={Math.max(14, insets.right + 10)}
+                    keyboardHeight={kbH}
+                    onTick={(id) => {
+                        // the viewed logical day: today = the current minute, another day = the time in the middle of the screen
+                        const clock = selectedKey === todayKey
+                            ? new Date().getHours() * 60 + new Date().getMinutes()
+                            : (dailyStartMinutes + Math.min(minuteAtY(panelTopRef.current + viewHRef.current / 2), 1439)) % 1440;
+                        onTickHabit(id, selectedKey, clock);
+                    }}
+                    onAdd={onAddHabit}
+                    onUpdate={(h) => onUpdateHabit?.(h)}
+                    onDelete={onDeleteHabit}
+                    drag={{ x: ideaX, y: ideaY, on: ideaOn, onStart: dragHabitStart, onEnd: dragHabitEnd }}
+                />
+            )}
+
             <StageActionPopup
                 visible={!!popup}
                 position={popup ? { x: popup.x, y: popup.y } : { x: 0, y: 0 }}
@@ -1778,12 +2421,17 @@ export default function AgendaView({
                 }}
             />
             {embedded && slide && !sliding && !pickerOpen && !!onAddSubtask && addTargets.length > 0 && (() => {
+                // the moment a time is selected, this popup asks what to add there (no bar)
                 const lo = Math.min(slide.a, slide.b);
                 const hi = Math.max(slide.a, slide.b);
                 const dMin = hi - lo;
                 const startAt = (lo + dailyStartMinutes) % 1440;
                 const label = dMin >= 60 ? `${Math.floor(dMin / 60)}h${dMin % 60 ? ` ${dMin % 60}m` : ''}` : `${dMin}m`;
-                const addTo = (taskId: number) => { Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium); if (pendingIdea && onQuickAdd) {
+                const canJournal = !pendingIdea && !!onAddJournal;
+                const canHabit = !pendingIdea && !!onTickHabit && (habits ?? []).length > 0;
+                const addTo = (taskId: number) => {
+                    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+                    if (pendingIdea && onQuickAdd) {
                         // a dropped idea: only the task is asked, it is placed with the idea's own name
                         onQuickAdd(taskId, pendingIdea.title, startAt, dMin);
                         onDeleteIdea?.(pendingIdea.id);
@@ -1793,105 +2441,36 @@ export default function AgendaView({
                     setSlide(null);
                 };
                 return (
-                    <Animated.View
-                        entering={FadeIn.duration(170)}
-                        exiting={FadeOut.duration(130)}
-                        style={[styles.slideBarWrap, { bottom: 8 + Math.max(insets.bottom, 0) }]}
-                        pointerEvents="box-none"
-                    >
-                        <View style={styles.slideBarOne}>
-                            {!taskPick ? (
-                                <>
-                                    <View style={[styles.deepSocket, { width: 46, height: 46, borderRadius: 23 }]}>
-                                        <TouchableOpacity
-                                            style={[styles.deepDome, { width: 36, height: 36, borderRadius: 18 }]}
-                                            activeOpacity={0.85}
-                                            onPress={() => { Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light); setSlide(null); }}
-                                        >
-                                            <MaterialIcons name="close" size={18} color="#FFFFFF" />
-                                        </TouchableOpacity>
-                                    </View>
-                                    <View style={styles.slideBarMid}>
-                                        <Text style={styles.slideCardRange}>{formatHHMM(startAt)} – {formatHHMM(startAt + dMin)}</Text>
-                                        <View style={styles.slideCardLen}><Text style={styles.slideCardLenText}>{label}</Text></View>
-                                    </View>
-                                    <View style={[styles.deepSocket, { width: 52, height: 52, borderRadius: 26 }]}>
-                                        <TouchableOpacity
-                                            style={[styles.deepDome, styles.deepDomePrimary, { width: 42, height: 42, borderRadius: 21 }]}
-                                            activeOpacity={0.85}
-                                            onPress={() => {
-                                                // one task: straight to the add form; several: the task choice opens in this same line
-                                                if (addTargets.length === 1) { addTo(addTargets[0].id); return; }
-                                                Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
-                                                LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
-                                                setTaskPick(true);
-                                            }}
-                                        >
-                                            <MaterialIcons name="add" size={26} color="#FFFFFF" />
-                                        </TouchableOpacity>
-                                    </View>
-                                </>
-                            ) : (
-                                <>
-                                    <View style={[styles.deepSocket, { width: 46, height: 46, borderRadius: 23 }]}>
-                                        <TouchableOpacity
-                                            style={[styles.deepDome, { width: 36, height: 36, borderRadius: 18 }]}
-                                            activeOpacity={0.85}
-                                            onPress={() => { LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut); setTaskPick(false); }}
-                                        >
-                                            <MaterialIcons name="arrow-back" size={18} color="#FFFFFF" />
-                                        </TouchableOpacity>
-                                    </View>
-                                    <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ flex: 1 }} contentContainerStyle={styles.slideBarTasks}>
-                                        {addTargets.map(t => (
-                                            <TouchableOpacity key={t.id} style={styles.slideBarTask} activeOpacity={0.85} onPress={() => addTo(t.id)}>
-                                                <View style={[styles.slideTaskDot, { backgroundColor: t.color || '#9AA1AE' }]} />
-                                                <Text style={styles.slideBarTaskText} numberOfLines={1}>{t.title}</Text>
-                                            </TouchableOpacity>
-                                        ))}
-                                    </ScrollView>
-                                    <View style={[styles.deepSocket, { width: 46, height: 46, borderRadius: 23 }]}>
-                                        <TouchableOpacity
-                                            style={[styles.deepDome, { width: 36, height: 36, borderRadius: 18 }]}
-                                            activeOpacity={0.85}
-                                            onPress={() => { Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light); setSlide(null); }}
-                                        >
-                                            <MaterialIcons name="close" size={18} color="#FFFFFF" />
-                                        </TouchableOpacity>
-                                    </View>
-                                </>
-                            )}
-                        </View>
-                    </Animated.View>
+                    <SlideAddPopup
+                        visible={!!slideMenu}
+                        position={menuAnchor}
+                        title={formatHHMM(startAt)}
+                        mode={slideMenu ?? 'type'}
+                        canJournal={canJournal}
+                        habits={canHabit ? (habits ?? []) : []}
+                        tasks={addTargets}
+                        onClose={() => setSlide(null)}
+                        onBack={() => setSlideMenu('type')}
+                        onOpenHabits={() => setSlideMenu('habit')}
+                        onPickTask={addTo}
+                        onPick={(kind) => {
+                            if (kind === 'subtask') {
+                                setSubBubble({ anchorY: menuAnchor.y, time: startAt, taskId: addTargets[0].id, duration: dMin });
+                                setSlide(null);
+                            } else {
+                                setComposer({ anchorY: menuAnchor.y, draft: { type: kind, text: '', amount: '', time: startAt, link: null } });
+                                setSlide(null);
+                            }
+                        }}
+                        onPickHabit={(h) => {
+                            Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+                            onTickHabit?.(h.id, selectedKey, startAt);
+                            setSlide(null);
+                        }}
+                    />
                 );
             })()}
 
-            {pickerOpen && (
-                <View style={styles.pickerBackdrop}>
-                    <TouchableOpacity style={StyleSheet.absoluteFill} activeOpacity={1} onPress={() => setPickerOpen(false)} />
-                    <View style={styles.pickerCard}>
-                        <Text style={styles.pickerTitle}>ADD SUBTASK TO</Text>
-                        <ScrollView style={{ maxHeight: 280 }} showsVerticalScrollIndicator={false}>
-                            {addTargets.map(t => (
-                                <TouchableOpacity
-                                    key={t.id}
-                                    style={styles.pickerRow}
-                                    activeOpacity={0.8}
-                                    onPress={() => {
-                                        setPickerOpen(false);
-                                        onAddSubtask?.(t.id, pickerPayload?.start ?? ((Math.round(nowMinutes / 5) * 5) % 1440), pickerPayload?.dur);
-                                        setSlide(null);
-                                    }}
-                                >
-                                    <View style={[styles.pickerDot, { backgroundColor: t.color || '#9AA1AE' }]} />
-                                    <Text style={styles.pickerName} numberOfLines={1}>{t.title}</Text>
-                                    <MaterialIcons name="add" size={16} color="rgba(255,255,255,0.6)" />
-                                </TouchableOpacity>
-                            ))}
-                        </ScrollView>
-                    </View>
-                </View>
-            )}
         </View>
     );
 
@@ -2013,6 +2592,7 @@ const styles = StyleSheet.create({
         letterSpacing: 2.2,
         color: 'rgba(255,255,255,0.45)',
     },
+    reviewNum: { fontSize: 15, fontWeight: '900', color: '#7BE18A', fontVariant: ['tabular-nums'] },
     jumpBtn: {
         flexDirection: 'row',
         alignItems: 'center',
@@ -2382,6 +2962,11 @@ const styles = StyleSheet.create({
         left: 0,
         width: 60,
     },
+    tagDome: {
+        alignItems: 'center',
+        justifyContent: 'center',
+        borderWidth: 1,
+    },
     blockActions: {
         position: 'absolute',
         top: 6,
@@ -2605,6 +3190,68 @@ const styles = StyleSheet.create({
         width: 6,
         opacity: 0.92,
     },
+    habitGuide: { position: 'absolute', zIndex: 20, height: 22, justifyContent: 'center' },
+    habitGuideLine: { position: 'absolute', left: 46, right: 0, height: 2, borderRadius: 1, opacity: 0.85 },
+    habitGuidePin: { position: 'absolute', left: 35, width: HABIT_PIN, height: HABIT_PIN, transform: [{ scale: 1.15 }] },
+    habitGuideChip: {
+        position: 'absolute',
+        left: 0,
+        width: 35,
+        height: 22,
+        borderRadius: 11,
+        alignItems: 'center',
+        justifyContent: 'center',
+        backgroundColor: '#FFFFFF',
+        boxShadow: '0 4px 10px rgba(0,0,0,0.6)',
+    },
+    habitGuideText: { fontSize: 11, fontWeight: '800', color: '#000000', fontVariant: ['tabular-nums'] },
+    jMark: { position: 'absolute', zIndex: 4 },
+    jNote: {
+        width: HABIT_PIN, height: HABIT_PIN, borderRadius: 7, alignItems: 'center', justifyContent: 'center',
+        backgroundColor: '#16233B', borderWidth: 1.5, borderColor: 'rgba(156,194,255,0.45)',
+        boxShadow: 'inset 0 1px 0 rgba(156,194,255,0.35), 0 2px 5px rgba(0,0,0,0.7)',
+    },
+    jCoin: {
+        height: HABIT_PIN, paddingLeft: 4, paddingRight: 8, borderRadius: HABIT_PIN / 2, flexDirection: 'row', alignItems: 'center', gap: 3,
+        backgroundColor: '#2A2108', borderWidth: 1.5, borderColor: 'rgba(255,213,79,0.45)',
+        boxShadow: 'inset 0 1px 0 rgba(255,213,79,0.35), 0 2px 5px rgba(0,0,0,0.7)',
+    },
+    jCoinBadge: { width: 13, height: 13, borderRadius: 7, alignItems: 'center', justifyContent: 'center', backgroundColor: '#FFD54F' },
+    jCoinBadgeText: { fontSize: 8, fontWeight: '900', color: '#241A00' },
+    jMarkAmount: { fontSize: 10, fontWeight: '800', color: '#FFD54F', fontVariant: ['tabular-nums'] },
+    jMarkCount: { position: 'absolute', top: -6, right: -6, minWidth: 14, height: 14, borderRadius: 7, paddingHorizontal: 3, alignItems: 'center', justifyContent: 'center', backgroundColor: '#FFFFFF' },
+    jMarkCountText: { fontSize: 8, fontWeight: '900', color: '#000000' },
+    habitPinWrap: {
+        position: 'absolute',
+        left: 35,
+        width: HABIT_PIN,
+        height: HABIT_PIN,
+        zIndex: 5,
+    },
+    habitPin: {
+        width: HABIT_PIN,
+        height: HABIT_PIN,
+        borderRadius: HABIT_PIN / 2,
+        alignItems: 'center',
+        justifyContent: 'center',
+        backgroundColor: '#1E6B2B',
+        borderWidth: 1.5,
+        borderColor: 'rgba(255,255,255,0.85)',
+        boxShadow: 'inset 0 1px 0 rgba(255,255,255,0.35), 0 2px 5px rgba(0,0,0,0.7)',
+    },
+    habitPinCount: {
+        position: 'absolute',
+        top: -6,
+        right: -6,
+        minWidth: 14,
+        height: 14,
+        borderRadius: 7,
+        paddingHorizontal: 3,
+        alignItems: 'center',
+        justifyContent: 'center',
+        backgroundColor: '#F5C451',
+    },
+    habitPinCountText: { fontSize: 9, fontWeight: '800', color: '#1A1300', fontVariant: ['tabular-nums'] },
     rulerGroove: {
         position: 'absolute',
         left: 43,

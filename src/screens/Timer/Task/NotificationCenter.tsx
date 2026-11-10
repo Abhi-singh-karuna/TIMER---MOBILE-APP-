@@ -103,13 +103,36 @@ interface NotificationButtonProps {
     /** Icon names (default: the bell); the idea button reuses this dome with a bulb. */
     icon?: React.ComponentProps<typeof MaterialIcons>['name'];
     iconActive?: React.ComponentProps<typeof MaterialIcons>['name'];
+    /** Accent of the lit button (dome, icon, badge). */
+    color?: string;
 }
 
 /** Small raised bell dome with a count badge. The parent puts it in a sunken tray next to the full screen button. */
-export function NotificationButton({ count, onPress, icon = 'notifications-none', iconActive = 'notifications' }: NotificationButtonProps) {
+const mixHex = (hex: string, into: string, t: number) => {
+    const p = (h: string) => [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16));
+    const a = p(hex), b = p(into);
+    return `rgb(${a.map((v, i) => Math.round(v * (1 - t) + b[i] * t)).join(',')})`;
+};
+
+export function NotificationButton({ count, onPress, icon = 'notifications-none', iconActive = 'notifications', color = '#4CAF50' }: NotificationButtonProps) {
     const active = count > 0;
+    // smooth feel: the dome springs in on press and the badge pops when the count changes
+    const press = useRef(new Animated.Value(1)).current;
+    const pop = useRef(new Animated.Value(1)).current;
+    const lastCount = useRef(count);
+    useEffect(() => {
+        if (lastCount.current !== count) {
+            lastCount.current = count;
+            pop.setValue(1.45);
+            Animated.spring(pop, { toValue: 1, friction: 4, tension: 160, useNativeDriver: true }).start();
+        }
+    }, [count, pop]);
+    const squeeze = (to: number) => Animated.spring(press, { toValue: to, friction: 5, tension: 220, useNativeDriver: true }).start();
     return (
+        <Animated.View style={{ transform: [{ scale: press }] }}>
         <TouchableOpacity
+            onPressIn={() => squeeze(0.88)}
+            onPressOut={() => squeeze(1)}
             style={styles.btnWrap}
             onPress={() => {
                 Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
@@ -118,19 +141,28 @@ export function NotificationButton({ count, onPress, icon = 'notifications-none'
             activeOpacity={0.85}
             hitSlop={{ top: 6, bottom: 6, left: 4, right: 4 }}
         >
-            <View style={[styles.btnDome, active && styles.btnDomeActive]}>
+            <View
+                style={[
+                    styles.btnDome,
+                    active && {
+                        backgroundColor: mixHex(color, '#0B0C0F', 0.6),
+                        boxShadow: `inset 0 1px 0 ${color}73, inset 0 -2px 0 rgba(0,0,0,0.3), 0 0 14px ${color}47`,
+                    },
+                ]}
+            >
                 <MaterialIcons
                     name={active ? iconActive : icon}
                     size={18}
-                    color={active ? '#FFFFFF' : 'rgba(255,255,255,0.55)'}
+                    color={active ? color : 'rgba(255,255,255,0.55)'}
                 />
             </View>
             {active && (
-                <View style={styles.btnBadge}>
+                <Animated.View style={[styles.btnBadge, { backgroundColor: color, transform: [{ scale: pop }] }]}>
                     <Text style={styles.btnBadgeText}>{count > 99 ? '99+' : count}</Text>
-                </View>
+                </Animated.View>
             )}
         </TouchableOpacity>
+        </Animated.View>
     );
 }
 
@@ -476,7 +508,7 @@ const styles = StyleSheet.create({
     btnBadgeText: {
         fontSize: 9,
         fontWeight: '900',
-        color: '#FFFFFF',
+        color: '#0A0C10',
     },
 
     // glass card

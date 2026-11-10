@@ -13,7 +13,18 @@ export interface JournalSubtask {
     taskTitle: string;
 }
 
+/** A habit tick of the day; shown in the timeline as history. */
+export interface JournalHabit {
+    logId: number;
+    name: string;
+    icon: string;
+    color: string;
+    timeMinutes: number;
+}
+
 interface JournalSheetProps {
+    /** Habit ticks of `dayKey`, merged into the timeline. */
+    habitTicks?: JournalHabit[];
     /** Every journal entry (the sheet shows the ones of `dayKey`). */
     entries: JournalEntry[];
     dayKey: string;
@@ -39,7 +50,7 @@ interface JournalSheetProps {
     onDelete: (id: number) => void;
 }
 
-type Filter = 'all' | 'note' | 'expense' | 'day' | 'linked';
+type Filter = 'all' | 'note' | 'expense' | 'habit' | 'day' | 'linked';
 
 const PEEK_H = 54; // header height
 const SUNK = 'inset 0 3px 8px rgba(0,0,0,0.95), inset 0 -1px 0 rgba(255,255,255,0.07)';
@@ -253,7 +264,7 @@ function EntryEditor({ draft, subtasks, nowMinutes, keyboardHeight, bottomInset,
                         onBack={() => setPage('form')}
                     />
                 ) : (
-                <ScrollView keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false} contentContainerStyle={{ gap: 10 }}>
+                <View style={{ gap: 10 }}>
                     <View style={styles.editHead}>
                         <View style={styles.socket}>
                             <View style={[styles.sockDome, { backgroundColor: isExpense ? MONEY_COLOR : NOTE_COLOR }]}>
@@ -262,25 +273,13 @@ function EntryEditor({ draft, subtasks, nowMinutes, keyboardHeight, bottomInset,
                         </View>
                         <Text style={styles.editTitle}>{isEdit ? (isExpense ? 'EDIT EXPENSE' : 'EDIT NOTE') : (isExpense ? 'NEW EXPENSE' : 'NEW NOTE')}</Text>
                         <View style={{ flex: 1 }} />
+                        <TouchableOpacity style={styles.timeChip} activeOpacity={0.85} onPress={() => { Keyboard.dismiss(); Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light); setPage('details'); }}>
+                            <Text style={styles.timeChipText}>{hhmm(((Math.round(draft.time) % 1440) + 1440) % 1440)}</Text>
+                        </TouchableOpacity>
                         <TouchableOpacity style={styles.closeDome} activeOpacity={0.8} onPress={onCancel}>
                             <MaterialIcons name="close" size={14} color="rgba(255,255,255,0.85)" />
                         </TouchableOpacity>
                     </View>
-
-                    {!isEdit && (
-                        <View style={styles.switchWell}>
-                            {(['note', 'expense'] as const).map(t => (
-                                <TouchableOpacity
-                                    key={t}
-                                    activeOpacity={0.85}
-                                    style={[styles.switchItem, draft.type === t && styles.switchItemOn]}
-                                    onPress={() => { Haptics.selectionAsync(); set({ type: t }); }}
-                                >
-                                    <Text style={[styles.switchText, draft.type === t && { color: '#000000' }]}>{t === 'note' ? 'NOTE' : 'EXPENSE'}</Text>
-                                </TouchableOpacity>
-                            ))}
-                        </View>
-                    )}
 
                     {isExpense ? (
                         <>
@@ -296,18 +295,17 @@ function EntryEditor({ draft, subtasks, nowMinutes, keyboardHeight, bottomInset,
                                     autoFocus={!isEdit}
                                 />
                             </View>
-                            <Text style={styles.label}>REASON</Text>
                             <TextInput
                                 style={styles.field}
                                 value={draft.text}
                                 onChangeText={(v) => set({ text: v })}
-                                placeholder="Why did you spend it?"
+                                placeholder="What was it for"
                                 placeholderTextColor="rgba(255,255,255,0.35)"
                             />
                         </>
                     ) : (
                         <TextInput
-                            style={[styles.field, { minHeight: 84, textAlignVertical: 'top', paddingTop: 12 }]}
+                            style={[styles.field, { minHeight: 76, maxHeight: 140, textAlignVertical: 'top', paddingTop: 12 }]}
                             value={draft.text}
                             onChangeText={(v) => set({ text: v })}
                             placeholder="Write a note…"
@@ -317,19 +315,30 @@ function EntryEditor({ draft, subtasks, nowMinutes, keyboardHeight, bottomInset,
                         />
                     )}
 
-                    <DetailsButton time={draft.time} link={draft.link} subtasks={subtasks} nowMinutes={nowMinutes} onPress={() => setPage('details')} />
-
-                    <View style={styles.editActions}>
+                    <View style={styles.sheetRow}>
+                        <TouchableOpacity style={styles.stepChip} activeOpacity={0.85} onPress={() => { Haptics.selectionAsync(); set({ time: (((Math.round(draft.time) - 5) % 1440) + 1440) % 1440 }); }}>
+                            <Text style={styles.stepChipText}>− 5</Text>
+                        </TouchableOpacity>
+                        <TouchableOpacity style={styles.stepChip} activeOpacity={0.85} onPress={() => { Haptics.selectionAsync(); set({ time: (((Math.round(draft.time) + 5) % 1440) + 1440) % 1440 }); }}>
+                            <Text style={styles.stepChipText}>+ 5</Text>
+                        </TouchableOpacity>
+                        <TouchableOpacity style={[styles.stepChip, { flexShrink: 1, flexDirection: 'row', gap: 5 }]} activeOpacity={0.85} onPress={() => { Keyboard.dismiss(); setPage('details'); }}>
+                            <MaterialIcons name={draft.link ? 'link' : 'add'} size={13} color={draft.link ? NOTE_COLOR : 'rgba(255,255,255,0.6)'} />
+                            <Text style={[styles.stepChipText, draft.link && { color: NOTE_COLOR }, { flexShrink: 1 }]} numberOfLines={1}>
+                                {draft.link ? (subtasks.find(x => x.taskId === draft.link!.taskId && x.stageId === draft.link!.stageId)?.text ?? 'Subtask') : 'Subtask'}
+                            </Text>
+                        </TouchableOpacity>
+                        <View style={{ flex: 1 }} />
                         {isEdit && onDelete && (
-                            <TouchableOpacity style={styles.deleteBtn} activeOpacity={0.85} onPress={onDelete}>
+                            <TouchableOpacity style={styles.roundBtn} activeOpacity={0.85} onPress={onDelete}>
                                 <MaterialIcons name="delete-outline" size={18} color="#FF6B6B" />
                             </TouchableOpacity>
                         )}
-                        <TouchableOpacity style={[styles.saveBtn, !valid && { opacity: 0.4 }]} activeOpacity={0.85} disabled={!valid} onPress={onSave}>
-                            <Text style={styles.saveText}>{isEdit ? 'UPDATE' : isExpense ? 'SAVE EXPENSE' : 'SAVE NOTE'}</Text>
+                        <TouchableOpacity style={[styles.roundBtn, styles.roundBtnSave, !valid && { opacity: 0.4 }]} activeOpacity={0.85} disabled={!valid} onPress={onSave}>
+                            <MaterialIcons name="check" size={20} color="#000000" />
                         </TouchableOpacity>
                     </View>
-                </ScrollView>
+                </View>
                 )}
             </Animated.View>
         </>
@@ -344,7 +353,7 @@ function EntryEditor({ draft, subtasks, nowMinutes, keyboardHeight, bottomInset,
  * Drag the header to move between them. Entries belong to the day and can be linked to one of its subtasks.
  */
 export default function JournalSheet({
-    entries, dayKey, todayKey, dayLabel, onPrevDay, onNextDay, onToday, subtasks, dailyStartMinutes, nowMinutes,
+    entries, habitTicks = [], dayKey, todayKey, dayLabel, onPrevDay, onNextDay, onToday, subtasks, dailyStartMinutes, nowMinutes,
     topInset, bottomInset, toggleSignal, keyboardHeight, onStageChange, onAdd, onUpdate, onDelete,
 }: JournalSheetProps) {
     const { height: winH } = useWindowDimensions();
@@ -428,16 +437,28 @@ export default function JournalSheet({
         return list.sort((a, b) => ds(a.timeMinutes) - ds(b.timeMinutes) || a.createdAt - b.createdAt);
     }, [entries, dayKey, dailyStartMinutes]);
 
+    const closeDraft = () => setDraft(null);
+
     const notesCount = dayEntries.filter(e => e.type === 'note').length;
     const spent = dayEntries.reduce((s, e) => s + (e.type === 'expense' ? e.amount ?? 0 : 0), 0);
     const spentLinked = dayEntries.reduce((s, e) => s + (e.type === 'expense' && e.taskId !== undefined ? e.amount ?? 0 : 0), 0);
-    const shown = dayEntries.filter(e => {
+    const shownEntries = dayEntries.filter(e => {
+        if (filter === 'habit') return false;
         if (filter === 'note') return e.type === 'note';
         if (filter === 'expense') return e.type === 'expense';
         if (filter === 'day') return e.taskId === undefined;
         if (filter === 'linked') return e.taskId !== undefined;
         return true;
     });
+
+    // the timeline: entries and habit ticks together, in day order
+    const shown = useMemo(() => {
+        const ds = (m: number) => ((((m - dailyStartMinutes) % 1440) + 1440) % 1440);
+        const rows: { key: string; time: number; entry?: JournalEntry; habit?: JournalHabit }[] = shownEntries.map(e => ({ key: `e${e.id}`, time: e.timeMinutes, entry: e }));
+        if (filter === 'all' || filter === 'habit') habitTicks.forEach(h => rows.push({ key: `h${h.logId}`, time: h.timeMinutes, habit: h }));
+        return rows.sort((a, b) => ds(a.time) - ds(b.time));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [shownEntries, habitTicks, filter, dailyStartMinutes]);
 
     const linkLabel = (e: JournalEntry) => {
         if (e.taskId === undefined || e.stageId === undefined) return null;
@@ -478,7 +499,7 @@ export default function JournalSheet({
         Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
         if (draft.id !== undefined) onUpdate({ ...base, id: draft.id, createdAt: draft.createdAt ?? Date.now() });
         else onAdd(base);
-        setDraft(null);
+        closeDraft();
     };
 
     const isToday = dayKey === todayKey;
@@ -537,6 +558,8 @@ export default function JournalSheet({
                         <Text style={styles.summaryText}>
                             {notesCount} {notesCount === 1 ? 'note' : 'notes'}
                             <Text style={styles.summaryDot}>   ·   </Text>
+                            {habitTicks.length} {habitTicks.length === 1 ? 'habit' : 'habits'}
+                            <Text style={styles.summaryDot}>   ·   </Text>
                             <Text style={{ color: MONEY_COLOR }}>{money(spent)}</Text> spent
                         </Text>
                     </View>
@@ -544,6 +567,7 @@ export default function JournalSheet({
                         {chip('all', 'ALL')}
                         {chip('note', 'NOTES')}
                         {chip('expense', 'SPEND')}
+                        {chip('habit', 'HABITS')}
                     </View>
 
                     <ScrollView
@@ -555,18 +579,37 @@ export default function JournalSheet({
                         {shown.length === 0 && (
                             <View style={styles.empty}>
                                 <MaterialIcons name="menu-book" size={30} color="rgba(255,255,255,0.22)" />
-                                <Text style={styles.emptyText}>{dayEntries.length === 0 ? 'Nothing written for this day' : 'Nothing matches this filter'}</Text>
-                                <Text style={styles.emptySub}>Tap + to add a note or an expense</Text>
+                                <Text style={styles.emptyText}>{dayEntries.length === 0 && habitTicks.length === 0 ? 'Nothing written for this day' : 'Nothing matches this filter'}</Text>
+                                <Text style={styles.emptySub}>Select a time on the planner to add a note or an expense</Text>
                             </View>
                         )}
-                        {shown.map((e, i) => {
+                        {shown.map((row, i) => {
+                            if (row.habit) {
+                                const hb = row.habit;
+                                return (
+                                    <View key={row.key} style={styles.tlRow}>
+                                        <Text style={styles.tlTime}>{hhmm(hb.timeMinutes)}</Text>
+                                        <View style={styles.tlRail}>
+                                            <View style={[styles.tlDot, { backgroundColor: hb.color }]} />
+                                            {i !== shown.length - 1 && <View style={styles.tlLine} />}
+                                        </View>
+                                        <View style={[styles.tlBody, { flexDirection: 'row', alignItems: 'center', gap: 8 }]}>
+                                            <View style={[styles.habitIcon, { backgroundColor: hb.color }]}>
+                                                <MaterialIcons name={hb.icon as any} size={12} color="#0A0C10" />
+                                            </View>
+                                            <Text style={styles.tlText}>{hb.name}</Text>
+                                        </View>
+                                    </View>
+                                );
+                            }
+                            const e = row.entry!;
                             const link = linkLabel(e);
                             const note = e.type === 'note';
                             const color = note ? NOTE_COLOR : MONEY_COLOR;
                             const last = i === shown.length - 1;
                             const blob = /\S{28,}/.test(e.text); // long unbroken text (code, links) is set smaller so it does not dominate
                             return (
-                                <TouchableOpacity key={e.id} activeOpacity={0.8} style={styles.tlRow} onPress={() => openEdit(e)}>
+                                <TouchableOpacity key={row.key} activeOpacity={0.8} style={styles.tlRow} onPress={() => openEdit(e)}>
                                     <Text style={styles.tlTime}>{hhmm(e.timeMinutes)}</Text>
                                     <View style={styles.tlRail}>
                                         <View style={[styles.tlDot, { backgroundColor: color }]} />
@@ -590,14 +633,6 @@ export default function JournalSheet({
                 </Animated.View>
             </Animated.View>
 
-            {stage >= 2 && !draft && (
-                <Animated.View entering={FadeIn.duration(160)} exiting={FadeOut.duration(120)} pointerEvents="box-none" style={[styles.fabWrap, { bottom: Math.max(bottomInset, 12) + 14 }]}>
-                    <TouchableOpacity style={styles.fab} activeOpacity={0.85} onPress={openNew}>
-                        <MaterialIcons name="add" size={26} color="#000000" />
-                    </TouchableOpacity>
-                </Animated.View>
-            )}
-
             {draft && (
                 <EntryEditor
                     draft={draft}
@@ -607,9 +642,9 @@ export default function JournalSheet({
                     bottomInset={bottomInset}
                     topInset={topInset}
                     onChange={setDraft}
-                    onCancel={() => setDraft(null)}
+                    onCancel={closeDraft}
                     onSave={save}
-                    onDelete={draft.id !== undefined ? () => { Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning); onDelete(draft.id!); setDraft(null); } : undefined}
+                    onDelete={draft.id !== undefined ? () => { Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning); onDelete(draft.id!); closeDraft(); } : undefined}
                 />
             )}
         </View>
@@ -617,6 +652,7 @@ export default function JournalSheet({
 }
 
 const styles = StyleSheet.create({
+    habitIcon: { width: 20, height: 20, borderRadius: 10, alignItems: 'center', justifyContent: 'center' },
     dim: { backgroundColor: 'rgba(0,0,0,0.5)' },
     sheet: {
         position: 'absolute',
@@ -718,7 +754,7 @@ const styles = StyleSheet.create({
     fabWrap: { position: 'absolute', right: 16 },
     fab: { width: 52, height: 52, borderRadius: 26, alignItems: 'center', justifyContent: 'center', backgroundColor: '#FFFFFF', boxShadow: WHITE_DOME },
 
-    editDim: { ...StyleSheet.absoluteFill, backgroundColor: 'rgba(0,0,0,0.55)', zIndex: 5 },
+    editDim: { ...StyleSheet.absoluteFill, backgroundColor: 'rgba(0,0,0,0.4)', zIndex: 5 },
     editCard: {
         position: 'absolute',
         left: 0,
@@ -807,6 +843,13 @@ const styles = StyleSheet.create({
     timeRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
     stepDome: { width: 34, height: 34, borderRadius: 17, alignItems: 'center', justifyContent: 'center', backgroundColor: '#1D2128', boxShadow: DOME },
     timeText: { minWidth: 58, textAlign: 'center', fontSize: 17, fontWeight: '900', color: '#FFFFFF' },
+    timeChip: { height: 28, paddingHorizontal: 11, borderRadius: 14, justifyContent: 'center', backgroundColor: '#020203', boxShadow: 'inset 0 2px 4px rgba(0,0,0,0.8)' },
+    timeChipText: { fontSize: 12, fontWeight: '800', color: '#FFFFFF', fontVariant: ['tabular-nums'] },
+    sheetRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+    stepChip: { height: 34, paddingHorizontal: 12, borderRadius: 17, alignItems: 'center', justifyContent: 'center', backgroundColor: '#1D2128', borderWidth: 1, borderColor: 'rgba(255,255,255,0.08)', boxShadow: 'inset 0 1px 0 rgba(255,255,255,0.12), 0 3px 6px rgba(0,0,0,0.5)' },
+    stepChipText: { fontSize: 11, fontWeight: '800', color: 'rgba(255,255,255,0.85)', fontVariant: ['tabular-nums'] },
+    roundBtn: { width: 38, height: 38, borderRadius: 19, alignItems: 'center', justifyContent: 'center', backgroundColor: '#15171C', borderWidth: 1, borderColor: 'rgba(255,107,107,0.35)', boxShadow: DOME },
+    roundBtnSave: { backgroundColor: '#FFFFFF', borderColor: '#FFFFFF', boxShadow: WHITE_DOME },
     editActions: { flexDirection: 'row', alignItems: 'center', gap: 10, marginTop: 2 },
     deleteBtn: { width: 46, height: 46, borderRadius: 23, alignItems: 'center', justifyContent: 'center', backgroundColor: '#15171C', borderWidth: 1, borderColor: 'rgba(255,107,107,0.35)', boxShadow: DOME },
     saveBtn: { flex: 1, height: 46, borderRadius: 23, alignItems: 'center', justifyContent: 'center', backgroundColor: '#FFFFFF', boxShadow: WHITE_DOME },

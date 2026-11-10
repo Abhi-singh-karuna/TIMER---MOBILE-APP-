@@ -27,7 +27,7 @@ import AddTaskModal from './src/components/AddTaskModal';
 import AddGoalModal from './src/components/GoalManagement/AddGoalModal';
 import DeleteModal from './src/components/DeleteModal';
 import GoalManagement from './src/screens/Timer/GoalManagement';
-import { Timer, Task, TaskStage, Category, QuickMessage, DEFAULT_CATEGORIES, DEFAULT_QUICK_MESSAGES, CATEGORIES_KEY, QUICK_MESSAGES_KEY, LANDSCAPE_PRESETS, Recurrence, SyncMode, StageStatus, Goal, GoalType, Idea, IDEAS_KEY, JournalEntry, JOURNAL_KEY } from './src/constants/data';
+import { Timer, Task, TaskStage, Category, QuickMessage, DEFAULT_CATEGORIES, DEFAULT_QUICK_MESSAGES, CATEGORIES_KEY, QUICK_MESSAGES_KEY, LANDSCAPE_PRESETS, Recurrence, SyncMode, StageStatus, Goal, GoalType, Idea, IDEAS_KEY, JournalEntry, JOURNAL_KEY, Habit, HabitLog, HABITS_KEY, HABIT_LOGS_KEY, DEFAULT_HABITS, DayReview, DAY_REVIEWS_KEY, DayPlan, DAY_PLANS_KEY } from './src/constants/data';
 import { Alert } from 'react-native';
 import { loadTimers, saveTimers, loadGoals, saveGoals } from './src/utils/storage';
 import AsyncStorage from '@react-native-async-storage/async-storage';
@@ -251,6 +251,10 @@ export default function App() {
   const [tasks, setTasks] = useState<Task[]>([]);
   const [ideas, setIdeas] = useState<Idea[]>([]);
   const [journal, setJournal] = useState<JournalEntry[]>([]);
+  const [habits, setHabits] = useState<Habit[]>(DEFAULT_HABITS);
+  const [habitLogs, setHabitLogs] = useState<HabitLog[]>([]);
+  const [dayReviews, setDayReviews] = useState<DayReview[]>([]);
+  const [dayPlans, setDayPlans] = useState<DayPlan[]>([]);
   const [addTaskModalVisible, setAddTaskModalVisible] = useState(false);
   const [taskToEdit, setTaskToEdit] = useState<Task | null>(null);
 
@@ -451,6 +455,32 @@ export default function App() {
         console.error('Failed to load journal:', e);
       }
 
+      // Load habits and their ticks
+      try {
+        const storedHabits = await AsyncStorage.getItem(HABITS_KEY);
+        if (storedHabits) setHabits(JSON.parse(storedHabits));
+        const storedLogs = await AsyncStorage.getItem(HABIT_LOGS_KEY);
+        if (storedLogs) setHabitLogs(JSON.parse(storedLogs));
+      } catch (e) {
+        console.error('Failed to load habits:', e);
+      }
+
+      // Load end-of-day reviews
+      try {
+        const storedReviews = await AsyncStorage.getItem(DAY_REVIEWS_KEY);
+        if (storedReviews) setDayReviews(JSON.parse(storedReviews));
+      } catch (e) {
+        console.error('Failed to load day reviews:', e);
+      }
+
+      // Load morning plans
+      try {
+        const storedPlans = await AsyncStorage.getItem(DAY_PLANS_KEY);
+        if (storedPlans) setDayPlans(JSON.parse(storedPlans));
+      } catch (e) {
+        console.error('Failed to load day plans:', e);
+      }
+
       // Load goals
       const storedGoals = await loadGoals();
       setGoals(storedGoals);
@@ -472,10 +502,12 @@ export default function App() {
     setIdeas(next);
     AsyncStorage.setItem(IDEAS_KEY, JSON.stringify(next)).catch((e) => console.error('Failed to save ideas:', e));
   };
-  const handleAddIdea = (title: string, dueDate: string) => {
+  const handleAddIdea = (title: string, dueDate: string): number | void => {
     const t = title.trim();
     if (!t) return;
-    updateIdeas([{ id: Date.now(), title: t, createdAt: Date.now(), dueDate }, ...ideas]);
+    const id = Date.now();
+    updateIdeas([{ id, title: t, createdAt: id, dueDate }, ...ideas]);
+    return id;
   };
   // an idea stays visible until its due day is over (the logical day, so it follows the daily start time)
   const todayLogicalKey = getLogicalDate(new Date(), dailyStartMinutes);
@@ -491,6 +523,43 @@ export default function App() {
   const handleUpdateJournal = (entry: JournalEntry) =>
     updateJournal(journal.map(j => (j.id === entry.id ? entry : j)));
   const handleDeleteJournal = (id: number) => updateJournal(journal.filter(j => j.id !== id));
+
+  // resolves once the plan is written to storage, so the plan page can stay open until then
+  const handleSaveDayPlan = (plan: DayPlan): Promise<void> => {
+    const next = [...dayPlans.filter(p => p.day !== plan.day), plan];
+    setDayPlans(next);
+    return AsyncStorage.setItem(DAY_PLANS_KEY, JSON.stringify(next)).catch((e) => console.error('Failed to save day plan:', e));
+  };
+
+  // resolves once the review is written to storage, so the review page can stay open until then
+  const handleSaveDayReview = (review: DayReview): Promise<void> => {
+    const next = [...dayReviews.filter(r => r.day !== review.day), review];
+    setDayReviews(next);
+    return AsyncStorage.setItem(DAY_REVIEWS_KEY, JSON.stringify(next)).catch((e) => console.error('Failed to save day review:', e));
+  };
+
+  const updateHabits = (next: Habit[]) => {
+    setHabits(next);
+    AsyncStorage.setItem(HABITS_KEY, JSON.stringify(next)).catch((e) => console.error('Failed to save habits:', e));
+  };
+  const updateHabitLogs = (next: HabitLog[]) => {
+    setHabitLogs(next);
+    AsyncStorage.setItem(HABIT_LOGS_KEY, JSON.stringify(next)).catch((e) => console.error('Failed to save habit ticks:', e));
+  };
+  const handleAddHabit = (name: string, icon: string, color: string) => {
+    const n = name.trim();
+    if (n) updateHabits([...habits, { id: Date.now(), name: n, icon, color }]);
+  };
+  const handleUpdateHabit = (habit: Habit) => updateHabits(habits.map(h => (h.id === habit.id ? habit : h)));
+  const handleDeleteHabit = (id: number) => {
+    updateHabits(habits.filter(h => h.id !== id));
+    updateHabitLogs(habitLogs.filter(l => l.habitId !== id));
+  };
+  const handleTickHabit = (habitId: number, day: string, timeMinutes: number) =>
+    updateHabitLogs([...habitLogs, { id: Date.now(), habitId, day, timeMinutes }]);
+  const handleMoveHabitTick = (logId: number, timeMinutes: number) =>
+    updateHabitLogs(habitLogs.map(l => (l.id === logId ? { ...l, timeMinutes } : l)));
+  const handleUndoHabitTick = (logId: number) => updateHabitLogs(habitLogs.filter(l => l.id !== logId));
 
   // Save tasks to AsyncStorage
   const saveTasks = async (tasksToSave: Task[]) => {
@@ -1883,6 +1952,18 @@ export default function App() {
               onAddJournal={handleAddJournal}
               onUpdateJournal={handleUpdateJournal}
               onDeleteJournal={handleDeleteJournal}
+              habits={habits}
+              habitLogs={habitLogs}
+              dayReviews={dayReviews}
+              dayPlans={dayPlans}
+              onSaveDayPlan={handleSaveDayPlan}
+              onSaveDayReview={handleSaveDayReview}
+              onAddHabit={handleAddHabit}
+              onUpdateHabit={handleUpdateHabit}
+              onDeleteHabit={handleDeleteHabit}
+              onTickHabit={handleTickHabit}
+              onUndoHabitTick={handleUndoHabitTick}
+              onMoveHabitTick={handleMoveHabitTick}
               onAddIdea={handleAddIdea}
               onDeleteIdea={handleDeleteIdea}
               onPinTask={handlePinTask}
@@ -1930,6 +2011,18 @@ export default function App() {
               onAddJournal={handleAddJournal}
               onUpdateJournal={handleUpdateJournal}
               onDeleteJournal={handleDeleteJournal}
+              habits={habits}
+              habitLogs={habitLogs}
+              dayReviews={dayReviews}
+              dayPlans={dayPlans}
+              onSaveDayPlan={handleSaveDayPlan}
+              onSaveDayReview={handleSaveDayReview}
+              onAddHabit={handleAddHabit}
+              onUpdateHabit={handleUpdateHabit}
+              onDeleteHabit={handleDeleteHabit}
+              onTickHabit={handleTickHabit}
+              onUndoHabitTick={handleUndoHabitTick}
+              onMoveHabitTick={handleMoveHabitTick}
               onAddIdea={handleAddIdea}
               onDeleteIdea={handleDeleteIdea}
               onPinTask={handlePinTask}

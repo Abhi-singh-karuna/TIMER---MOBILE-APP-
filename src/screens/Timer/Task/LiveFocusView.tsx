@@ -29,8 +29,9 @@ import { BlurView } from 'expo-blur';
 import { LinearGradient } from 'expo-linear-gradient';
 import { activateKeepAwakeAsync, deactivateKeepAwake } from 'expo-keep-awake';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { Task, Category, TaskStage, StageStatus, Timer, Idea, JournalEntry } from '../../../constants/data';
+import { Task, Category, TaskStage, StageStatus, Timer, Idea, JournalEntry, Habit, HabitLog, DayReview, DayPlan } from '../../../constants/data';
 import AddSubtaskModal from '../../../components/AddSubtaskModal';
+import { HabitPanel } from './HabitPanel';
 import { NotificationButton, NotificationPopup, getApprovalItems, getApprovalType } from './NotificationCenter';
 import StageActionPopup from './StageActionPopup';
 import FullScreenTimer from './FullScreenTimer';
@@ -59,6 +60,19 @@ interface LiveFocusViewProps {
     onDeleteIdea?: (id: number) => void;
     /** Day journal (notes + expenses): the pull-up journal in the portrait planner. */
     journal?: JournalEntry[];
+    /** Habits: floating habit button + ticks pinned on the planner's time rail. */
+    habits?: Habit[];
+    habitLogs?: HabitLog[];
+    dayReviews?: DayReview[];
+    dayPlans?: DayPlan[];
+    onSaveDayPlan?: (plan: DayPlan) => void;
+    onSaveDayReview?: (review: DayReview) => void;
+    onAddHabit?: (name: string, icon: string, color: string) => void;
+    onUpdateHabit?: (habit: Habit) => void;
+    onDeleteHabit?: (id: number) => void;
+    onTickHabit?: (habitId: number, day: string, timeMinutes: number) => void;
+    onUndoHabitTick?: (logId: number) => void;
+    onMoveHabitTick?: (logId: number, timeMinutes: number) => void;
     onAddJournal?: (entry: Omit<JournalEntry, 'id' | 'createdAt'>) => void;
     onUpdateJournal?: (entry: JournalEntry) => void;
     onDeleteJournal?: (id: number) => void;
@@ -231,6 +245,18 @@ export default function LiveFocusView({
     onAddIdea,
     onDeleteIdea,
     journal = [],
+    habits = [],
+    habitLogs = [],
+    dayReviews,
+    dayPlans,
+    onSaveDayPlan,
+    onSaveDayReview,
+    onAddHabit,
+    onUpdateHabit,
+    onDeleteHabit,
+    onTickHabit,
+    onUndoHabitTick,
+    onMoveHabitTick,
     onAddJournal,
     onUpdateJournal,
     onDeleteJournal,
@@ -417,6 +443,7 @@ export default function LiveFocusView({
     const [isTimerRunning, setIsTimerRunning] = useState(false);
     const timerIntervalRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     const [fullScreenTimerVisible, setFullScreenTimerVisible] = useState(false);
+    const [habitsOpen, setHabitsOpen] = useState(false);
     const [journalToggle, setJournalToggle] = useState(0); // the journal button in the bottom controls bumps this
     const [journalStage, setJournalStage] = useState<1 | 2 | 3>(1); // pull-up journal: 1 handle, 2 half, 3 full screen
     const journalOpen = !isLandscape && journalStage >= 2; // the bottom controls step aside while it covers them
@@ -466,11 +493,15 @@ export default function LiveFocusView({
     // State to trigger NOW line re-renders every second for smooth movement
     const [currentTimeForRender, setCurrentTimeForRender] = useState(new Date());
     const wasViewingTodayRef = useRef(false); // Track if we were viewing today in the previous tick
+    const lastTickSecondRef = useRef(-1); // the screen re-renders once a second, the clock ref still moves every tick
     useEffect(() => {
         const tick = () => {
             const d = new Date();
             currentTimeRef.current = d;
-            setCurrentTimeForRender(d); // Update state to trigger NOW line re-render
+            if (d.getSeconds() !== lastTickSecondRef.current) {
+                lastTickSecondRef.current = d.getSeconds();
+                setCurrentTimeForRender(d); // Update state to trigger NOW line re-render
+            }
             setNowHHMMSS(
                 `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}:${String(d.getSeconds()).padStart(2, '0')}`
             );
@@ -1632,6 +1663,8 @@ export default function LiveFocusView({
 
                     // Time totals (minutes)
                     acc.totalMinutes += duration;
+                    if (s.productivity === 'productive') acc.productiveMinutes += duration;
+                    else if (s.productivity === 'wasted') acc.wastedMinutes += duration;
                     if (isDone) acc.doneMinutes += duration;
                     else if (status === 'Undone') acc.undoneMinutes += duration;
                     else {
@@ -1660,6 +1693,8 @@ export default function LiveFocusView({
                 pendingMinutes: 0,
                 activeMinutes: 0,
                 undoneMinutes: 0,
+                productiveMinutes: 0,
+                wastedMinutes: 0,
             }
         );
 
@@ -4427,6 +4462,10 @@ export default function LiveFocusView({
                                     <Text style={styles.pillStatLabelDeep}>LEFT</Text>
                                     <Text style={[styles.pillStatValueDeep, { color: '#FFB74D' }]}>{formatDurationCompact(progressSummary.remainingMinutes)}</Text>
                                 </View>
+                                <View style={styles.pillStatRowDeep}>
+                                    <Text style={[styles.pillStatLabelDeep, { letterSpacing: 0.5 }]}>PRODUCTIVE</Text>
+                                    <Text style={[styles.pillStatValueDeep, { color: '#5EEA8A' }]}>{formatDurationCompact(progressSummary.productiveMinutes)}</Text>
+                                </View>
                             </View>
                         </TouchableOpacity>
                     </View>
@@ -4522,6 +4561,20 @@ export default function LiveFocusView({
                     ideas={ideas}
                     onAddIdea={onAddIdea}
                     onDeleteIdea={onDeleteIdea}
+                    habitLogs={habitLogs}
+                    dayReviews={dayReviews}
+                    dayPlans={dayPlans}
+                    onSaveDayPlan={onSaveDayPlan}
+                    onSaveDayReview={onSaveDayReview}
+                    habits={habits}
+                    onUndoHabitTick={onUndoHabitTick}
+                    onMoveHabitTick={onMoveHabitTick}
+                    onAddHabit={onAddHabit}
+                    onUpdateHabit={onUpdateHabit}
+                    onDeleteHabit={onDeleteHabit}
+                    onTickHabit={onTickHabit}
+                    habitsOpen={habitsOpen}
+                    onHabitsOpenChange={setHabitsOpen}
                     journal={journal}
                     onAddJournal={onAddJournal}
                     onUpdateJournal={onUpdateJournal}
@@ -4922,6 +4975,26 @@ export default function LiveFocusView({
                 </View>
             )}
 
+            {isLandscape && !!onTickHabit && !!onAddHabit && !!onDeleteHabit && (
+                <View pointerEvents="box-none" style={[StyleSheet.absoluteFill, { zIndex: 9000 }]}>
+                <HabitPanel
+                    visible={habitsOpen}
+                    onClose={() => setHabitsOpen(false)}
+                    habits={habits}
+                    todayLogs={habitLogs.filter(l => l.day === getLogicalDate(new Date(), dailyStartMinutes))}
+                    bottom={(isProgressExpanded ? progressDockHeight + 10 : (isLandscape ? 12 : 8 + insets.bottom)) + 56}
+                    right={Math.max(14, insets.right + 10)}
+                    onTick={(id) => {
+                        const now = new Date();
+                        onTickHabit(id, getLogicalDate(now, dailyStartMinutes), now.getHours() * 60 + now.getMinutes());
+                    }}
+                    onAdd={onAddHabit}
+                    onUpdate={(h) => onUpdateHabit?.(h)}
+                    onDelete={onDeleteHabit}
+                />
+                </View>
+            )}
+
             {/* Floating controls, bottom right: notifications + full screen */}
             <View
                 pointerEvents="box-none"
@@ -4951,7 +5024,17 @@ export default function LiveFocusView({
                         count={journal.filter(j => j.day === getLogicalDate(selectedDate, dailyStartMinutes)).length}
                         icon="menu-book"
                         iconActive="menu-book"
+                        color="#9CC2FF"
                         onPress={() => setJournalToggle(n => n + 1)}
+                    />
+                )}
+                {!!onTickHabit && (
+                    <NotificationButton
+                        count={habitLogs.filter(l => l.day === getLogicalDate(selectedDate, dailyStartMinutes)).length}
+                        icon="check-circle-outline"
+                        iconActive="check-circle"
+                        color="#7BE18A"
+                        onPress={() => setHabitsOpen(true)}
                     />
                 )}
                 {!!onAddIdea && (
@@ -4959,11 +5042,13 @@ export default function LiveFocusView({
                         count={ideas.length}
                         icon="lightbulb-outline"
                         iconActive="lightbulb"
+                        color="#FFD54F"
                         onPress={() => setIdeasOpen(o => !o)}
                     />
                 )}
                 <NotificationButton
                     count={approvalCount}
+                    color="#FFA74F"
                     onPress={() => setApprovalPopupVisible(true)}
                 />
                 <TouchableOpacity

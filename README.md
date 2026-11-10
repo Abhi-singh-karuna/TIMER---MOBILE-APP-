@@ -70,6 +70,19 @@ The first build takes 10 to 20 minutes. If the phone says "Untrusted Developer",
 npx expo start --dev-client --clear
 ```
 
+### Quick rebuild after code changes
+
+Use this when you only changed app code (screens, styles, logic) and want the new version on your phone. Plug in the phone and unlock it, then run these in the project folder:
+
+```bash
+npx tsc --noEmit                                  # 1. type check, must print nothing
+npx expo export --platform ios --output-dir /tmp/ios-export   # 2. build the JS bundle to check it compiles
+npm run ios:clean                                 # 3. clear this app's build cache
+npx expo run:ios --device --configuration Release # 4. build and install on the phone
+```
+
+Steps 1 and 2 only check your code and do not install anything, so you can skip them. Step 2 prints "Exported: /tmp/ios-export" when it works; delete that folder whenever you like. Run step 1 again if step 4 fails on a TypeScript error. A Release build is self-contained (it does not need Metro) and expires after 7 days with a free Apple account.
+
 ### 3. Run on the simulator
 
 Create a device once in **Xcode > Window > Devices and Simulators > Simulators > +**, then:
